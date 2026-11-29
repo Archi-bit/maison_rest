@@ -15,7 +15,9 @@ class EmployeeProfileTest(TestCase):
             user=self.user, role=EmployeeProfile.Role.WAITER
         )
 
+        profile.refresh_from_db()
         self.assertEqual(profile.user, self.user)
+        self.assertEqual(profile.role, EmployeeProfile.Role.WAITER)
         self.assertEqual(self.user.employee_profile, profile)
         self.assertEqual(str(profile), "waiter — Официант")
 

@@ -2,6 +2,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework.generics import RetrieveAPIView
+from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
@@ -12,6 +13,7 @@ from rest_framework_simplejwt.views import (
     TokenRefreshView,
 )
 
+from apps.staff.models import EmployeeProfile
 from apps.staff.permissions import IsEmployee
 from apps.staff.serializers import (
     EmployeeProfileSerializer,
@@ -55,14 +57,19 @@ class StaffTokenRefreshView(TokenRefreshView):
     summary="Профиль текущего сотрудника",
     responses={
         200: EmployeeProfileSerializer,
-        401: OpenApiResponse(description="Требуется действующий JWT."),
-        403: OpenApiResponse(description="Профиль сотрудника недоступен."),
+        401: OpenApiResponse(
+            description="Требуется действующий JWT и активная учётная запись."
+        ),
+        403: OpenApiResponse(
+            description="Требуется профиль сотрудника с допустимой ролью."
+        ),
     },
 )
 @method_decorator(never_cache, name="dispatch")
 class StaffMeView(RetrieveAPIView):
     authentication_classes = (JWTAuthentication,)
-    permission_classes = (IsEmployee,)
+    permission_classes = (IsAuthenticated, IsEmployee)
+    allowed_employee_roles = EmployeeProfile.Role.values
     serializer_class = EmployeeProfileSerializer
 
     def get_object(self):

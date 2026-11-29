@@ -1,4 +1,5 @@
 from datetime import timedelta
+from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
 from django.urls import reverse
@@ -7,6 +8,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.catalog.models import Dish
 from apps.staff.models import EmployeeProfile
+from apps.staff.permissions import IsEmployee
 
 
 class StaffAPITest(APITestCase):
@@ -150,6 +152,75 @@ class StaffAPITest(APITestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(self.refresh(str(refresh)).status_code, 401)
+
+    def test_me_is_available_to_all_employee_roles(self):
+        access = self.login().json()["access"]
+
+        for role in EmployeeProfile.Role:
+            with self.subTest(role=role):
+                self.profile.role = role
+                self.profile.save(update_fields=["role"])
+
+                response = self.get_profile(access)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["role"], role)
+
+    def test_unknown_role_cannot_use_staff_api(self):
+        tokens = self.login().json()
+        EmployeeProfile.objects.filter(pk=self.profile.pk).update(
+            role="unknown"
+        )
+
+        response = self.client.get(
+            reverse("staff:me"),
+            {"role": EmployeeProfile.Role.OWNER},
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.refresh(tokens["refresh"]).status_code, 401)
+        self.assertEqual(self.login().status_code, 401)
+
+    def test_role_permission_requires_an_explicit_allowed_role(self):
+        permission = IsEmployee()
+        request = SimpleNamespace(user=self.employee)
+        view = SimpleNamespace(
+            allowed_employee_roles=(EmployeeProfile.Role.ADMIN,)
+        )
+
+        self.assertFalse(permission.has_permission(request, view))
+        self.assertFalse(
+            permission.has_permission(request, SimpleNamespace())
+        )
+        view.allowed_employee_roles = (EmployeeProfile.Role.WAITER,)
+        self.assertTrue(permission.has_permission(request, view))
+
+    def test_me_does_not_accept_profile_or_account_changes(self):
+        access = self.login().json()["access"]
+        payload = {
+            "id": self.other_profile.pk,
+            "role": EmployeeProfile.Role.OWNER,
+            "is_staff": True,
+            "is_superuser": True,
+            "is_active": False,
+        }
+        for method in (self.client.patch, self.client.put, self.client.post):
+            with self.subTest(method=method.__name__):
+                response = method(
+                    reverse("staff:me"),
+                    payload,
+                    format="json",
+                    HTTP_AUTHORIZATION=f"Bearer {access}",
+                )
+                self.assertEqual(response.status_code, 405)
+
+        self.profile.refresh_from_db()
+        self.other_profile.refresh_from_db()
+        self.employee.refresh_from_db()
+        self.assertEqual(self.profile.role, EmployeeProfile.Role.WAITER)
+        self.assertEqual(self.other_profile.role, EmployeeProfile.Role.OWNER)
+        self.assertFalse(self.employee.is_staff)
+        self.assertFalse(self.employee.is_superuser)
+        self.assertTrue(self.employee.is_active)
 
     def test_deactivated_employee_loses_access_and_cannot_refresh(self):
         tokens = self.login().json()

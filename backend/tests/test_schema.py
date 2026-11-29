@@ -20,6 +20,7 @@ class SchemaTest(SimpleTestCase):
         ):
             with self.subTest(path=path, method=method):
                 operation = paths[path][method]
+                self.assertFalse(any(operation.get("security", [])))
                 token = next(
                     parameter for parameter in operation["parameters"]
                     if parameter["name"] == "X-Cart-Token"
@@ -52,6 +53,7 @@ class SchemaTest(SimpleTestCase):
             with self.subTest(path=path):
                 operation = paths[f"/api/v1/staff/{path}/"]["post"]
                 self.assertFalse(operation.get("security"))
+                self.assertIn("401", operation["responses"])
                 request_ref = operation["requestBody"]["content"][
                     "application/json"
                 ]["schema"]["$ref"]
@@ -69,6 +71,7 @@ class SchemaTest(SimpleTestCase):
 
         profile = paths["/api/v1/staff/me/"]["get"]
         self.assertEqual(profile["security"], [{"jwtAuth": []}])
+        self.assertEqual(set(profile["responses"]), {"200", "401", "403"})
         profile_ref = profile["responses"]["200"]["content"][
             "application/json"
         ]["schema"]["$ref"]
