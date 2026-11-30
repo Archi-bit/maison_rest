@@ -3,6 +3,27 @@ from django.test import SimpleTestCase
 
 
 class SchemaTest(SimpleTestCase):
+    def test_schema_only_lists_implemented_api_methods(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        self.assertEqual(response.status_code, 200)
+        paths = response.json()["paths"]
+        self.assertEqual(
+            {path: set(operations) for path, operations in paths.items()},
+            {
+                "/api/v1/health/": {"get"},
+                "/api/v1/cart/": {"get", "post"},
+                "/api/v1/cart/items/": {"post"},
+                "/api/v1/cart/items/{item_id}/": {"patch", "delete"},
+                "/api/v1/staff/login/": {"post"},
+                "/api/v1/staff/token/refresh/": {"post"},
+                "/api/v1/staff/me/": {"get"},
+                "/api/v1/staff/password-reset/": {"post"},
+                "/api/v1/staff/password-reset/confirm/": {"post"},
+            },
+        )
+
     def test_schema_describes_cart_operations_and_token(self):
         response = self.client.get(
             "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
@@ -20,6 +41,8 @@ class SchemaTest(SimpleTestCase):
         ):
             with self.subTest(path=path, method=method):
                 operation = paths[path][method]
+                self.assertIn("400", operation["responses"])
+                self.assertIn("404", operation["responses"])
                 self.assertFalse(any(operation.get("security", [])))
                 token = next(
                     parameter for parameter in operation["parameters"]

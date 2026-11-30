@@ -36,9 +36,9 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "drf_spectacular_sidecar",
     "corsheaders",
-    "apps.catalog",
-    "apps.cart",
-    "apps.staff",
+    "apps.catalog.apps.CatalogConfig",
+    "apps.cart.apps.CartConfig",
+    "apps.staff.apps.StaffConfig",
 ]
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
@@ -83,8 +83,7 @@ DATABASES = {
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.SessionAuthentication",
-        "rest_framework.authentication.BasicAuthentication",
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
@@ -115,7 +114,12 @@ SIMPLE_JWT = {
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "MAISON Restaurant API",
+    "DESCRIPTION": (
+        "Гостевая корзина и API сотрудников. Для профиля передайте Bearer JWT, "
+        "для корзины — X-Cart-Token. API каталога и бронирования пока не реализованы."
+    ),
     "VERSION": "1.0.0",
+    "SERVE_AUTHENTICATION": [],
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "COMPONENT_SPLIT_PATCH": False,

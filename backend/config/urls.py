@@ -14,9 +14,14 @@ urlpatterns = [
         SpectacularSwaggerView.as_view(url_name="api-schema"),
         name="api-swagger",
     ),
-    path("api/v1/health/", api_health, name="api-health"),
     path("api-auth/", include("rest_framework.urls")),
-    path("api/v1/", include("apps.catalog.urls")),
-    path("api/v1/", include("apps.cart.urls")),
-    path("api/v1/", include("apps.staff.urls")),
+    path(
+        "api/v1/",
+        include([
+            path("health/", api_health, name="api-health"),
+            path("", include("apps.catalog.urls")),
+            path("", include("apps.cart.urls")),
+            path("", include("apps.staff.urls")),
+        ]),
+    ),
 ]

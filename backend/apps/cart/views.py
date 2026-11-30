@@ -2,6 +2,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
+    OpenApiResponse,
     extend_schema,
     extend_schema_view,
 )
@@ -67,13 +68,28 @@ def _cart_response(cart, payload=None, response_status=status.HTTP_200_OK):
 
 @extend_schema_view(
     get=extend_schema(
+        tags=["Корзина"],
+        summary="Итоги гостевой корзины",
         parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
-        responses={200: CartSummarySerializer},
+        responses={
+            200: CartSummarySerializer,
+            400: OpenApiResponse(
+                description="X-Cart-Token отсутствует или некорректен."
+            ),
+            404: OpenApiResponse(description="Корзина с таким токеном не найдена."),
+        },
     ),
     post=extend_schema(
+        tags=["Корзина"],
+        summary="Создать или получить гостевую корзину",
         parameters=[OPTIONAL_CART_TOKEN, CART_TOKEN_RESPONSE],
         request=None,
-        responses={200: CartSummarySerializer, 201: CartSummarySerializer},
+        responses={
+            200: CartSummarySerializer,
+            201: CartSummarySerializer,
+            400: OpenApiResponse(description="Некорректный X-Cart-Token."),
+            404: OpenApiResponse(description="Корзина с таким токеном не найдена."),
+        },
     ),
 )
 @api_view(["GET", "POST"])
@@ -99,9 +115,16 @@ def guest_cart(request):
 
 
 @extend_schema(
+    tags=["Корзина"],
+    summary="Добавить блюдо в гостевую корзину",
     parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
     request=CartItemSerializer,
-    responses={200: CartItemSerializer, 201: CartItemSerializer},
+    responses={
+        200: CartItemSerializer,
+        201: CartItemSerializer,
+        400: OpenApiResponse(description="Ошибка токена, блюда или количества."),
+        404: OpenApiResponse(description="Корзина с таким токеном не найдена."),
+    },
 )
 @api_view(["POST"])
 @authentication_classes([])
@@ -124,13 +147,27 @@ def cart_items(request):
 
 @extend_schema_view(
     patch=extend_schema(
+        tags=["Корзина"],
+        summary="Изменить количество блюда в гостевой корзине",
         parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
         request=CartItemQuantitySerializer,
-        responses={200: CartItemSerializer},
+        responses={
+            200: CartItemSerializer,
+            400: OpenApiResponse(description="Ошибка токена или количества."),
+            404: OpenApiResponse(description="Корзина или её позиция не найдена."),
+        },
     ),
     delete=extend_schema(
+        tags=["Корзина"],
+        summary="Удалить позицию гостевой корзины",
         parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
-        responses={204: None},
+        responses={
+            204: None,
+            400: OpenApiResponse(
+                description="X-Cart-Token отсутствует или некорректен."
+            ),
+            404: OpenApiResponse(description="Корзина или её позиция не найдена."),
+        },
     ),
 )
 @api_view(["PATCH", "DELETE"])

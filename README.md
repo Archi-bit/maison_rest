@@ -1,9 +1,10 @@
 # MAISON Restaurant
 
 Backend ресторанного приложения: Django 5.2, Django REST Framework и PostgreSQL 16.
-Сохранены приложения `catalog`, `cart`, `staff`, `reservations`, `reservation_api`.
-Реализованы гостевая корзина с API управления позициями и минимальная модель блюда
-(`Dish`: название и цена).
+Подключены `catalog`, `cart` и `staff`: минимальная модель блюда
+(`Dish`: название и цена), API гостевой корзины, JWT и профили сотрудников,
+восстановление пароля. API каталога пока отсутствует.
+`reservations` и `reservation_api` остаются заготовками и не включены в Django.
 
 ## Переменные окружения
 
@@ -172,9 +173,11 @@ curl -f -H 'Accept: application/json' http://127.0.0.1/api/v1/health/
 отдельная команда `connection.ensure_connection()` выше.
 
 Админка доступна на `/admin/`, вход для интерфейса DRF — на `/api-auth/login/`.
-Для будущих API по умолчанию включены `SessionAuthentication`, `BasicAuthentication`
-и доступ только аутентифицированным пользователям (`IsAuthenticated`). Проверочный
-маршрут `/api/v1/health/` открыт всем и поддерживает GET и OPTIONS.
+Для API по умолчанию включены `JWTAuthentication` и `IsAuthenticated`.
+Защищённые API принимают `Authorization: Bearer <access>`; сессия Django Admin
+и Basic Authentication не заменяют JWT. Для ограничения ролей используется
+`staff.permissions.IsEmployee` с явно заданными `allowed_employee_roles`.
+Проверочный маршрут `/api/v1/health/` открыт всем и поддерживает GET и OPTIONS.
 Базовый адрес REST API при запуске через Compose — `http://127.0.0.1/api/v1/`.
 Без Docker `runserver` по умолчанию использует порт `8000`.
 Маршруты `catalog`, `cart` и `staff` подключены в `backend/config/urls.py`.
@@ -184,8 +187,19 @@ curl -f -H 'Accept: application/json' http://127.0.0.1/api/v1/health/
 
 Swagger UI доступен по `/api/swagger/`, схема OpenAPI — по `/api/schema/`.
 Схема описывает API сотрудников и методы корзины, включая заголовок `X-Cart-Token`.
+Health, Swagger, схема, вход, обновление токена, восстановление пароля и корзина
+остаются публичными даже при недействительном JWT в заголовке `Authorization`.
 Файлы интерфейса собирает `collectstatic` и раздаёт Nginx, поэтому для Swagger
 не нужен внешний CDN.
+
+`reservations` и `reservation_api` содержат только `AppConfig` и пустые модули.
+Моделей столов и бронирований, сериализаторов, сервисов, разрешений, маршрутов и
+миграций бронирования пока нет. Поэтому API бронирования и его взаимодействие с
+сотрудниками проверить невозможно. При дальнейшей реализации доменные модели и
+операции размещаются в `reservations`, HTTP-интерфейс — в `reservation_api`.
+Тогда же определяются связи с `staff.EmployeeProfile`, зависимости миграций,
+публичные операции и разрешённые роли; готовый API подключается через `include()`
+под существующим `/api/v1/`. Контрактов бронирования в проекте пока нет.
 
 ## Сотрудники
 
@@ -299,8 +313,9 @@ CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 
 Схема, хост и порт должны совпадать с Origin браузера. После изменения окружения
 перезапустите Backend с новыми значениями. CORS действует для `/api/`; стандартные
-заголовки, `Content-Type` и `X-Cart-Token` разрешены, а `X-Cart-Token` открыт для чтения
-через `response.headers.get("X-Cart-Token")`. Поддерживаются `GET`, `POST`, `PATCH`,
+заголовки, `Authorization`, `Content-Type` и `X-Cart-Token` разрешены.
+`X-Cart-Token` открыт для чтения через `response.headers.get("X-Cart-Token")`.
+Поддерживаются `GET`, `POST`, `PATCH`,
 `DELETE` и предварительные `OPTIONS`; доступность операции определяет маршрут.
 
 При запущенном Backend проверьте предварительный запрос (для `DELETE` замените
@@ -350,7 +365,10 @@ set +a
 cd backend
 python manage.py check
 python manage.py migrate
+python manage.py showmigrations
+python manage.py makemigrations --check --dry-run
 python manage.py test
+python manage.py spectacular --validate --fail-on-warn --file /tmp/maison-openapi.yaml
 python manage.py runserver
 ```
 
@@ -362,9 +380,10 @@ Django сам не читает `.env`: при запуске без Docker пе
 
 - `backend/config/` — настройки, маршрутизация, ASGI/WSGI, проверочные представления.
 - `backend/apps/` — `cart` с моделями, сервисами и API гостевой корзины,
-  минимальная модель `catalog.Dish` и заготовки остальных приложений.
-- `backend/tests/` — проверки базовых маршрутов.
+  минимальная модель `catalog.Dish`, `staff` с JWT, профилями, ролями и
+  восстановлением пароля; заготовки `reservations` и `reservation_api`.
+- `backend/tests/` — проверки маршрутов, интеграции API, CORS и OpenAPI.
 - `backend/Dockerfile`, `docker-compose.yml`, `nginx/` — запуск Django, PostgreSQL и Nginx по HTTP.
 - `docs/architecture.md` — архитектура и распределение задач.
 
-JWT, API каталога и frontend пока не настроены.
+API каталога, бронирование и frontend пока не реализованы в этом проекте.
