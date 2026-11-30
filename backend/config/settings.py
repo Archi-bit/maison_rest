@@ -1,7 +1,10 @@
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from corsheaders.defaults import default_headers
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.validators import URLValidator
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ["SECRET_KEY"]
@@ -86,10 +89,28 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "staff_password_reset": "5/hour",
+        "staff_password_reset_confirm": "20/hour",
+    },
+    "NUM_PROXIES": int(os.getenv("DRF_NUM_PROXIES", "0")),
+}
+
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "password_reset": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.getenv(
+            "PASSWORD_RESET_CACHE_DIR",
+            str(Path.home() / ".cache" / "maison-password-reset"),
+        ),
+        "OPTIONS": {"MAX_ENTRIES": 2000},
+    },
 }
 
 SIMPLE_JWT = {
     "USER_AUTHENTICATION_RULE": "apps.staff.permissions.is_active_employee",
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 SPECTACULAR_SETTINGS = {
@@ -108,6 +129,41 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
+PASSWORD_RESET_TIMEOUT = int(os.getenv("PASSWORD_RESET_TIMEOUT", "3600"))
+EMAIL_BACKEND = os.getenv(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.console.EmailBackend"
+    if DEBUG else "django.core.mail.backends.dummy.EmailBackend",
+)
+EMAIL_HOST = os.getenv("EMAIL_HOST", "localhost")
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() == "true"
+EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() == "true"
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "maison@example.invalid")
+
+smtp_enabled = EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"
+if smtp_enabled and EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured("Enable only one of EMAIL_USE_TLS and EMAIL_USE_SSL.")
+FRONTEND_PASSWORD_RESET_URL = os.getenv(
+    "FRONTEND_PASSWORD_RESET_URL",
+    "" if smtp_enabled else "http://localhost:5173/reset-password",
+).strip()
+try:
+    URLValidator(schemes=["https"] if smtp_enabled else ["http", "https"])(
+        FRONTEND_PASSWORD_RESET_URL
+    )
+    reset_url = urlsplit(FRONTEND_PASSWORD_RESET_URL)
+    if reset_url.username is not None or reset_url.fragment:
+        raise ValueError
+except (ValidationError, ValueError) as exc:
+    raise ImproperlyConfigured(
+        "Set FRONTEND_PASSWORD_RESET_URL to the full frontend page URL "
+        "without credentials or a fragment. SMTP requires HTTPS."
+    ) from exc
+
 LANGUAGE_CODE = "ru-ru"
 TIME_ZONE = "Asia/Bishkek"
 USE_I18N = True

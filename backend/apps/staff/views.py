@@ -1,8 +1,11 @@
+from django.core.cache import caches
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework.generics import RetrieveAPIView
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.generics import GenericAPIView, RetrieveAPIView
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.serializers import (
     TokenObtainPairSerializer,
@@ -18,8 +21,12 @@ from apps.staff.permissions import IsEmployee
 from apps.staff.serializers import (
     EmployeeProfileSerializer,
     StaffLoginSerializer,
+    StaffPasswordResetConfirmSerializer,
+    StaffPasswordResetResponseSerializer,
+    StaffPasswordResetSerializer,
     StaffTokenRefreshSerializer,
 )
+from apps.staff.services import send_staff_password_reset
 
 
 @extend_schema(
@@ -74,3 +81,62 @@ class StaffMeView(RetrieveAPIView):
 
     def get_object(self):
         return self.request.user.employee_profile
+
+
+class StaffPasswordResetThrottle(ScopedRateThrottle):
+    @property
+    def cache(self):
+        return caches["password_reset"]
+
+
+@method_decorator(never_cache, name="dispatch")
+class StaffPasswordResetBaseView(GenericAPIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+    throttle_classes = (StaffPasswordResetThrottle,)
+
+
+@extend_schema(
+    tags=["Сотрудники"],
+    summary="Запрос восстановления пароля",
+    description="Ответ одинаков для всех корректных адресов электронной почты.",
+    responses={
+        200: StaffPasswordResetResponseSerializer,
+        400: OpenApiResponse(description="Поле email отсутствует или некорректно."),
+        429: OpenApiResponse(description="Превышен лимит запросов с IP-адреса."),
+    },
+)
+class StaffPasswordResetView(StaffPasswordResetBaseView):
+    serializer_class = StaffPasswordResetSerializer
+    throttle_scope = "staff_password_reset"
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        send_staff_password_reset(serializer.validated_data["email"])
+        return Response({
+            "detail": "Если адрес подходит для восстановления, мы отправим письмо.",
+        })
+
+
+@extend_schema(
+    tags=["Сотрудники"],
+    summary="Установка нового пароля",
+    description="Передайте uid и token из письма, новый пароль и его подтверждение.",
+    responses={
+        200: StaffPasswordResetResponseSerializer,
+        400: OpenApiResponse(
+            description="Ошибка в полях запроса, пароле или сроке действия ссылки."
+        ),
+        429: OpenApiResponse(description="Превышен лимит запросов с IP-адреса."),
+    },
+)
+class StaffPasswordResetConfirmView(StaffPasswordResetBaseView):
+    serializer_class = StaffPasswordResetConfirmSerializer
+    throttle_scope = "staff_password_reset_confirm"
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({"detail": "Пароль изменён."})

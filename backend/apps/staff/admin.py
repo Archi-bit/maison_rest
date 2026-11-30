@@ -2,6 +2,11 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
 
+from apps.staff.forms import (
+    EMPLOYEE_ACCOUNT_FIELDS,
+    AccountChangeForm,
+    AccountCreationForm,
+)
 from apps.staff.models import EmployeeProfile
 
 
@@ -32,6 +37,24 @@ admin.site.unregister(User)
 
 @admin.register(User)
 class AccountAdmin(UserAdmin):
+    form = AccountChangeForm
+    add_form = AccountCreationForm
+    add_fieldsets = (
+        (
+            None,
+            {
+                "classes": ("wide",),
+                "fields": (
+                    "username",
+                    *EMPLOYEE_ACCOUNT_FIELDS,
+                    "usable_password",
+                    "password1",
+                    "password2",
+                ),
+            },
+        ),
+    )
+
     def has_add_permission(self, request):
         return request.user.is_superuser and super().has_add_permission(
             request

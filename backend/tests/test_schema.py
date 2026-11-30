@@ -88,3 +88,32 @@ class SchemaTest(SimpleTestCase):
                 path = f"drf_spectacular_sidecar/swagger-ui-dist/{asset}"
                 self.assertContains(response, f"/static/{path}")
                 self.assertIsNotNone(finders.find(path))
+
+    def test_schema_documents_public_password_reset_operations(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        self.assertEqual(response.status_code, 200)
+        schema = response.json()
+        schemas = schema["components"]["schemas"]
+        for path, fields in (
+            ("password-reset", {"email"}),
+            ("password-reset/confirm", {
+                "uid", "token", "new_password", "new_password_confirm",
+            }),
+        ):
+            with self.subTest(path=path):
+                operation = schema["paths"][f"/api/v1/staff/{path}/"]["post"]
+                self.assertFalse(any(operation.get("security", [])))
+                self.assertEqual(set(operation["responses"]), {"200", "400", "429"})
+                request_ref = operation["requestBody"]["content"][
+                    "application/json"
+                ]["schema"]["$ref"]
+                response_ref = operation["responses"]["200"]["content"][
+                    "application/json"
+                ]["schema"]["$ref"]
+                request_schema = schemas[request_ref.rsplit("/", 1)[-1]]
+                response_schema = schemas[response_ref.rsplit("/", 1)[-1]]
+                self.assertEqual(set(request_schema["properties"]), fields)
+                self.assertEqual(set(request_schema["required"]), fields)
+                self.assertEqual(set(response_schema["properties"]), {"detail"})
