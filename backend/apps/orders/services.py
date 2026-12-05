@@ -1,0 +1,224 @@
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Sum
+from django.utils import timezone
+
+from apps.catalog.models import Dish
+from apps.orders.models import Order, OrderItem, PreparationStatus
+from apps.reservations.models import Table
+from apps.shifts.models import Shift, TableAssignment
+from apps.shifts.services import get_current_shift
+from apps.staff.models import EmployeeProfile
+
+
+MANAGER_ROLES = (EmployeeProfile.Role.OWNER, EmployeeProfile.Role.ADMIN)
+KITCHEN_ORDER_STATUSES = (
+    Order.Status.ACCEPTED, Order.Status.PREPARING, Order.Status.READY,
+)
+
+
+class OrderConflict(Exception):
+    pass
+
+
+class OrderAccessDenied(Exception):
+    pass
+
+
+def orders_for_employee(employee):
+    orders = Order.objects.all()
+    if employee.role in MANAGER_ROLES:
+        return orders
+    if employee.role == EmployeeProfile.Role.WAITER:
+        assignments = TableAssignment.objects.filter(
+            shift_id=OuterRef("shift_id"),
+            table_id=OuterRef("table_id"),
+            waiter=employee,
+        )
+        return orders.filter(Exists(assignments))
+    return orders.none()
+
+
+@transaction.atomic
+def create_order(employee, table_id, comment=""):
+    try:
+        shift = get_current_shift(lock=True)
+    except Shift.DoesNotExist:
+        raise OrderConflict("Рабочая смена не открыта.") from None
+
+    table = Table.objects.filter(pk=table_id).first()
+    if table is None:
+        raise ValidationError({"table_id": "Стол не найден."})
+
+    if employee.role not in MANAGER_ROLES:
+        assignments = shift.table_assignments.filter(
+            table=table, waiter=employee
+        )
+        if (
+            employee.role != EmployeeProfile.Role.WAITER
+            or not assignments.exists()
+        ):
+            raise OrderAccessDenied("Стол не закреплён за вами.")
+    return Order.objects.create(
+        table=table, employee=employee, shift=shift, comment=comment
+    )
+
+
+def _get_open_order(orders, order_id):
+    order = (
+        orders.select_related("shift")
+        .select_for_update(of=("self", "shift")).get(pk=order_id)
+    )
+    if order.shift.status != Shift.Status.OPEN:
+        raise OrderConflict("Смена заказа закрыта.")
+    return order
+
+
+def _get_editable_order(employee, order_id):
+    order = _get_open_order(orders_for_employee(employee), order_id)
+    if order.status in (
+        Order.Status.SERVED, Order.Status.COMPLETED, Order.Status.CANCELLED,
+    ):
+        raise OrderConflict("Заказ уже подан, завершён или отменён.")
+    return order
+
+
+def _update_total(order):
+    order.total = order.items.aggregate(
+        total=Sum("line_total", default=Decimal("0.00"))
+    )["total"]
+    if order.sent_to_kitchen_at is not None:
+        order.status = _kitchen_order_status(order)
+    order.save(update_fields=["total", "status", "updated_at"])
+
+
+@transaction.atomic
+def update_order(employee, order_id, comment):
+    order = _get_editable_order(employee, order_id)
+    order.comment = comment
+    order.save(update_fields=["comment", "updated_at"])
+    return order
+
+
+@transaction.atomic
+def add_order_item(employee, order_id, dish_id, quantity, comment=""):
+    order = _get_editable_order(employee, order_id)
+    dish = (
+        Dish.objects.select_for_update(no_key=True)
+        .filter(pk=dish_id, is_available=True).first()
+    )
+    if dish is None:
+        raise ValidationError({"dish_id": "Блюдо не найдено или недоступно."})
+
+    item = order.items.create(
+        dish=dish, quantity=quantity, unit_price=dish.price, comment=comment
+    )
+    _update_total(order)
+    return item
+
+
+@transaction.atomic
+def update_order_item(employee, order_id, item_id, quantity):
+    order = _get_editable_order(employee, order_id)
+    item = order.items.select_related("dish").get(pk=item_id)
+    _check_pending_item(item)
+    item.quantity = quantity
+    item.save(update_fields=["quantity"])
+    item.refresh_from_db(fields=["line_total"])
+    _update_total(order)
+    return item
+
+
+@transaction.atomic
+def delete_order_item(employee, order_id, item_id):
+    order = _get_editable_order(employee, order_id)
+    item = order.items.get(pk=item_id)
+    _check_pending_item(item)
+    item.delete()
+    _update_total(order)
+
+
+def _check_pending_item(item):
+    if item.preparation_status != PreparationStatus.PENDING:
+        raise OrderConflict("Изменять можно только ожидающие позиции.")
+
+
+def _kitchen_order_status(order):
+    statuses = set(
+        order.items.exclude(preparation_status=PreparationStatus.CANCELLED)
+        .order_by().values_list("preparation_status", flat=True).distinct()
+    )
+    cooked = {PreparationStatus.READY, PreparationStatus.SERVED}
+    if statuses and statuses <= cooked:
+        return Order.Status.READY
+    if statuses & (cooked | {PreparationStatus.COOKING}):
+        return Order.Status.PREPARING
+    return Order.Status.ACCEPTED
+
+
+@transaction.atomic
+def send_order_to_kitchen(employee, order_id):
+    order = _get_editable_order(employee, order_id)
+    now = timezone.now()
+    queued = order.items.filter(
+        queued_at__isnull=True, preparation_status=PreparationStatus.PENDING
+    ).update(queued_at=now)
+    if order.sent_to_kitchen_at is None and not queued:
+        raise OrderConflict("В заказе нет позиций для кухни.")
+    if queued:
+        order.sent_to_kitchen_at = order.sent_to_kitchen_at or now
+        order.status = _kitchen_order_status(order)
+        order.save(
+            update_fields=["sent_to_kitchen_at", "status", "updated_at"]
+        )
+    return order
+
+
+def kitchen_queue():
+    return (
+        OrderItem.objects.filter(
+            queued_at__isnull=False,
+            order__status__in=KITCHEN_ORDER_STATUSES,
+            order__shift__status=Shift.Status.OPEN,
+        )
+        .exclude(
+            preparation_status__in=(
+                PreparationStatus.SERVED, PreparationStatus.CANCELLED,
+            )
+        )
+        .select_related("dish", "order__table")
+        .order_by("queued_at", "pk")
+    )
+
+
+@transaction.atomic
+def change_preparation_status(item_id, new_status):
+    order_id = (
+        OrderItem.objects.filter(queued_at__isnull=False)
+        .values_list("order_id", flat=True).get(pk=item_id)
+    )
+    order = _get_open_order(Order.objects.all(), order_id)
+    if order.status not in KITCHEN_ORDER_STATUSES:
+        raise OrderConflict("Заказ отсутствует в кухонной очереди.")
+
+    item = order.items.select_related("dish", "order__table").get(
+        pk=item_id, queued_at__isnull=False
+    )
+    transitions = {
+        (PreparationStatus.PENDING, PreparationStatus.COOKING):
+            "cooking_started_at",
+        (PreparationStatus.COOKING, PreparationStatus.READY):
+            "cooking_finished_at",
+    }
+    timestamp = transitions.get((item.preparation_status, new_status))
+    if timestamp is None:
+        raise OrderConflict("Недопустимый переход статуса приготовления.")
+
+    setattr(item, timestamp, timezone.now())
+    item.preparation_status = new_status
+    item.save(update_fields=["preparation_status", timestamp])
+    order.status = _kitchen_order_status(order)
+    order.save(update_fields=["status", "updated_at"])
+    return item

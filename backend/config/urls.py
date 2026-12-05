@@ -22,6 +22,8 @@ urlpatterns = [
             path("", include("apps.catalog.urls")),
             path("", include("apps.cart.urls")),
             path("", include("apps.staff.urls")),
+            path("shifts/", include("apps.shifts.urls")),
+            path("orders/", include("apps.orders.urls")),
         ]),
     ),
 ]

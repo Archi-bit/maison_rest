@@ -7,6 +7,7 @@ class EmployeeProfile(models.Model):
         OWNER = "owner", "Владелец"
         ADMIN = "admin", "Администратор"
         WAITER = "waiter", "Официант"
+        COOK = "cook", "Повар"
 
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,

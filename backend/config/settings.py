@@ -5,8 +5,11 @@ from urllib.parse import urlsplit
 from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.validators import URLValidator
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
 SECRET_KEY = os.environ["SECRET_KEY"]
 DEBUG = os.getenv("DEBUG", "False").lower() == "true"
 ALLOWED_HOSTS = [
@@ -39,6 +42,9 @@ INSTALLED_APPS = [
     "apps.catalog.apps.CatalogConfig",
     "apps.cart.apps.CartConfig",
     "apps.staff.apps.StaffConfig",
+    "apps.reservations.apps.ReservationsConfig",
+    "apps.shifts.apps.ShiftsConfig",
+    "apps.orders.apps.OrdersConfig",
 ]
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
@@ -115,7 +121,8 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "MAISON Restaurant API",
     "DESCRIPTION": (
-        "Гостевая корзина и API сотрудников. Для профиля передайте Bearer JWT, "
+        "Гостевая корзина, сотрудники, рабочие смены, заказы и кухня. "
+        "Для профиля, смен, заказов и кухни передайте Bearer JWT, "
         "для корзины — X-Cart-Token. API каталога и бронирования пока не реализованы."
     ),
     "VERSION": "1.0.0",
@@ -123,6 +130,12 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "COMPONENT_SPLIT_PATCH": False,
+    "ENUM_NAME_OVERRIDES": {
+        "StatusEnum": "apps.shifts.models.Shift.Status",
+        "OrderStatusEnum": "apps.orders.models.OrderStatus",
+        "KitchenStationEnum": "apps.catalog.models.KitchenStation",
+        "PreparationStatusEnum": "apps.orders.models.PreparationStatus",
+    },
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
 }

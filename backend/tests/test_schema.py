@@ -21,6 +21,19 @@ class SchemaTest(SimpleTestCase):
                 "/api/v1/staff/me/": {"get"},
                 "/api/v1/staff/password-reset/": {"post"},
                 "/api/v1/staff/password-reset/confirm/": {"post"},
+                "/api/v1/shifts/": {"post"},
+                "/api/v1/shifts/current/": {"get"},
+                "/api/v1/shifts/current/employees/": {"get", "post"},
+                "/api/v1/shifts/current/table-assignments/": {"get", "post"},
+                "/api/v1/orders/": {"get", "post"},
+                "/api/v1/orders/{order_id}/": {"get", "patch"},
+                "/api/v1/orders/{order_id}/items/": {"post"},
+                "/api/v1/orders/{order_id}/items/{item_id}/": {"patch", "delete"},
+                "/api/v1/orders/{order_id}/send-to-kitchen/": {"post"},
+                "/api/v1/orders/kitchen/queue/": {"get"},
+                "/api/v1/orders/kitchen/queue/{item_id}/": {"get"},
+                "/api/v1/orders/kitchen/queue/{item_id}/start/": {"post"},
+                "/api/v1/orders/kitchen/queue/{item_id}/ready/": {"post"},
             },
         )
 
@@ -101,6 +114,151 @@ class SchemaTest(SimpleTestCase):
         self.assertEqual(
             set(schemas[profile_ref.rsplit("/", 1)[-1]]["properties"]),
             {"id", "first_name", "last_name", "username", "role"},
+        )
+
+    def test_schema_describes_shift_requests_and_jwt(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        schema = response.json()
+        schemas = schema["components"]["schemas"]
+        for suffix, method, statuses in (
+            ("", "post", {"201", "409"}),
+            ("current/", "get", {"200", "404"}),
+            ("current/employees/", "get", {"200", "404"}),
+            ("current/employees/", "post", {"201", "400", "404", "409"}),
+            ("current/table-assignments/", "get", {"200", "404"}),
+            ("current/table-assignments/", "post", {"201", "400", "404", "409"}),
+        ):
+            with self.subTest(suffix=suffix, method=method):
+                operation = schema["paths"][f"/api/v1/shifts/{suffix}"][method]
+                self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                self.assertEqual(operation["tags"], ["Рабочие смены"])
+                self.assertEqual(
+                    set(operation["responses"]), statuses | {"401", "403"}
+                )
+
+        for suffix, fields in (
+            ("employees", {"employee_id"}),
+            ("table-assignments", {"table_id", "waiter_id"}),
+        ):
+            path = f"/api/v1/shifts/current/{suffix}/"
+            operation = schema["paths"][path]["post"]
+            request_ref = operation["requestBody"]["content"][
+                "application/json"
+            ]["schema"]["$ref"]
+            request_schema = schemas[request_ref.rsplit("/", 1)[-1]]
+            self.assertEqual(set(request_schema["properties"]), fields)
+            self.assertEqual(set(request_schema["required"]), fields)
+
+    def test_schema_describes_order_operations_and_jwt(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        self.assertEqual(response.status_code, 200)
+        schema = response.json()
+        paths = schema["paths"]
+        schemas = schema["components"]["schemas"]
+        for component, status_enum in (
+            ("Shift", "StatusEnum"), ("Order", "OrderStatusEnum"),
+        ):
+            status_property = schemas[component]["properties"]["status"]
+            self.assertEqual(
+                status_property["allOf"][0]["$ref"],
+                f"#/components/schemas/{status_enum}",
+            )
+        orders_path = "/api/v1/orders/"
+        operations = paths[orders_path]
+        self.assertEqual(
+            {parameter["name"] for parameter in operations["get"]["parameters"]},
+            {"status", "table_id", "employee_id", "search", "page"},
+        )
+        paginated = operations["get"]["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]["$ref"]
+        self.assertEqual(
+            set(schemas[paginated.rsplit("/", 1)[-1]]["properties"]),
+            {"count", "next", "previous", "results"},
+        )
+
+        for suffix, method, fields, responses in (
+            ("", "get", None, {"200", "400", "404"}),
+            ("", "post", {"table_id", "comment"}, {"201", "400", "409"}),
+            ("{order_id}/", "get", None, {"200", "404"}),
+            ("{order_id}/", "patch", {"comment"}, {"200", "400", "404", "409"}),
+            (
+                "{order_id}/items/", "post", {"dish_id", "quantity", "comment"},
+                {"201", "400", "404", "409"},
+            ),
+            (
+                "{order_id}/items/{item_id}/", "patch", {"quantity"},
+                {"200", "400", "404", "409"},
+            ),
+            (
+                "{order_id}/items/{item_id}/", "delete", None,
+                {"204", "404", "409"},
+            ),
+        ):
+            with self.subTest(path=suffix, method=method):
+                operation = paths[f"{orders_path}{suffix}"][method]
+                self.assertEqual(operation["tags"], ["Заказы"])
+                self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                self.assertEqual(
+                    set(operation["responses"]), responses | {"401", "403"}
+                )
+                if fields is not None:
+                    ref = operation["requestBody"]["content"][
+                        "application/json"
+                    ]["schema"]["$ref"]
+                    self.assertEqual(
+                        set(schemas[ref.rsplit("/", 1)[-1]]["properties"]),
+                        fields,
+                    )
+
+    def test_schema_describes_kitchen_queue_and_transitions(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        self.assertEqual(response.status_code, 200)
+        schema = response.json()
+        paths = schema["paths"]
+        orders = "/api/v1/orders/"
+        queue = "kitchen/queue/"
+        for suffix, method, errors in (
+            ("{order_id}/send-to-kitchen/", "post", {"404", "409"}),
+            (queue, "get", {"400"}),
+            (f"{queue}{{item_id}}/", "get", {"404"}),
+            (f"{queue}{{item_id}}/start/", "post", {"404", "409"}),
+            (f"{queue}{{item_id}}/ready/", "post", {"404", "409"}),
+        ):
+            with self.subTest(path=suffix, method=method):
+                operation = paths[f"{orders}{suffix}"][method]
+                self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                self.assertEqual(
+                    set(operation["responses"]), {"200", "401", "403"} | errors
+                )
+                if method == "post":
+                    self.assertNotIn("requestBody", operation)
+
+        list_operation = paths[f"{orders}{queue}"]["get"]
+        self.assertEqual(list_operation["tags"], ["Кухня"])
+        self.assertEqual(
+            {param["name"] for param in list_operation["parameters"]},
+            {"station", "status"},
+        )
+        payload = list_operation["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+        self.assertEqual(payload["type"], "array")
+        self.assertEqual(payload["items"]["$ref"], "#/components/schemas/KitchenItem")
+        fields = schema["components"]["schemas"]["KitchenItem"]["properties"]
+        self.assertEqual(
+            set(fields),
+            {
+                "id", "order_number", "table_number", "dish_name", "quantity",
+                "comment", "station", "preparation_status", "queued_at",
+                "cooking_started_at", "cooking_finished_at",
+            },
         )
 
     def test_swagger_uses_server_schema_and_local_assets(self):
