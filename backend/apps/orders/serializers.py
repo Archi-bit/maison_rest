@@ -126,6 +126,12 @@ class KitchenItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ServedItemSerializer(KitchenItemSerializer):
+    class Meta(KitchenItemSerializer.Meta):
+        fields = (*KitchenItemSerializer.Meta.fields, "served_at")
+        read_only_fields = fields
+
+
 class KitchenQueueFiltersSerializer(serializers.Serializer):
     station = serializers.ChoiceField(
         source="dish__kitchen_station",

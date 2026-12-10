@@ -1,4 +1,6 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.db.models import Prefetch
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotFound, ValidationError
@@ -6,13 +8,18 @@ from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.shifts.models import Shift
+from apps.orders.models import CLOSED_ORDER_STATUSES, Order, OrderItem
+from apps.shifts.models import Shift, TableAssignment
 from apps.shifts.serializers import (
     AddShiftEmployeeSerializer,
     AssignTableSerializer,
+    AutoAssignTableSerializer,
+    ReassignTableSerializer,
+    ServiceTableSerializer,
     ShiftEmployeeSerializer,
     ShiftSerializer,
     TableAssignmentSerializer,
+    WaiterWorkloadSerializer,
 )
 from apps.shifts.services import (
     ShiftConflict,
@@ -20,11 +27,14 @@ from apps.shifts.services import (
     assign_table,
     get_current_shift,
     open_shift,
+    reassign_table,
+    waiter_workload,
 )
 from apps.staff.models import EmployeeProfile
 from apps.staff.permissions import IsEmployee
 
 
+MANAGER_ROLES = (EmployeeProfile.Role.OWNER, EmployeeProfile.Role.ADMIN)
 AUTH_ERRORS = {
     401: OpenApiResponse(description="Требуется действующий Bearer JWT."),
     403: OpenApiResponse(description="У сотрудника нет доступа к операции."),
@@ -33,6 +43,15 @@ CURRENT_SHIFT_ERRORS = {
     **AUTH_ERRORS,
     404: OpenApiResponse(description="Открытой смены нет."),
 }
+
+
+def _visible_assignments(shift, employee):
+    assignments = shift.table_assignments.select_related(
+        "table", "waiter__user"
+    )
+    if employee.role == EmployeeProfile.Role.WAITER:
+        assignments = assignments.filter(waiter=employee)
+    return assignments
 
 
 class Conflict(APIException):
@@ -48,11 +67,13 @@ class ShiftAPIView(APIView):
     def allowed_employee_roles(self):
         if self.request.method in SAFE_METHODS:
             return EmployeeProfile.Role.values
-        return (EmployeeProfile.Role.OWNER, EmployeeProfile.Role.ADMIN)
+        return MANAGER_ROLES
 
     def handle_exception(self, exc):
         if isinstance(exc, Shift.DoesNotExist):
             exc = NotFound("Открытой рабочей смены нет.")
+        elif isinstance(exc, TableAssignment.DoesNotExist):
+            exc = NotFound("Стол не закреплён в текущей смене.")
         elif isinstance(exc, DjangoValidationError):
             exc = ValidationError(exc.message_dict)
         elif isinstance(exc, ShiftConflict):
@@ -130,14 +151,16 @@ class ShiftEmployeesView(ShiftAPIView):
 class TableAssignmentsView(ShiftAPIView):
     @extend_schema(
         summary="Получить закреплённые столы текущей смены",
-        description="Доступно активным сотрудникам.",
+        description=(
+            "Доступно активным сотрудникам. Официант видит свои назначения."
+        ),
         responses={
             200: TableAssignmentSerializer(many=True), **CURRENT_SHIFT_ERRORS
         },
     )
     def get(self, request):
-        assignments = get_current_shift().table_assignments.select_related(
-            "table", "waiter__user"
+        assignments = _visible_assignments(
+            get_current_shift(), request.user.employee_profile
         ).order_by("pk")
         return Response(TableAssignmentSerializer(assignments, many=True).data)
 
@@ -167,3 +190,126 @@ class TableAssignmentsView(ShiftAPIView):
             TableAssignmentSerializer(assignment).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+@extend_schema(tags=["Обслуживание столов"])
+class MyTablesView(ShiftAPIView):
+    allowed_employee_roles = (*MANAGER_ROLES, EmployeeProfile.Role.WAITER)
+
+    @extend_schema(
+        summary="Получить столы с активными заказами",
+        description=(
+            "Официант видит свои столы, владелец и администратор — все столы "
+            "текущей смены с назначениями. Статус assigned означает, что стол "
+            "закреплён, occupied — что у него есть активный заказ. "
+            "Вместимость равна null, если её ещё не указали."
+        ),
+        responses={
+            200: ServiceTableSerializer(many=True), **CURRENT_SHIFT_ERRORS,
+        },
+    )
+    @transaction.atomic
+    def get(self, request):
+        # Назначения, заказы и позиции читаются отдельными запросами.
+        shift = get_current_shift(lock=True)
+        active_orders = (
+            Order.objects.filter(shift=shift)
+            .exclude(status__in=CLOSED_ORDER_STATUSES)
+            .order_by("pk")
+            .prefetch_related(
+                Prefetch(
+                    "items", queryset=OrderItem.objects.select_related("dish")
+                )
+            )
+        )
+        assignments = (
+            _visible_assignments(shift, request.user.employee_profile)
+            .order_by("table__number")
+            .prefetch_related(Prefetch(
+                "table__order_set", queryset=active_orders,
+                to_attr="active_orders",
+            ))
+        )
+        return Response(ServiceTableSerializer(assignments, many=True).data)
+
+
+@extend_schema(tags=["Обслуживание столов"])
+class WaiterWorkloadView(ShiftAPIView):
+    allowed_employee_roles = MANAGER_ROLES
+
+    @extend_schema(
+        summary="Получить текущую нагрузку официантов",
+        description=(
+            "Доступно владельцу и администратору. Нагрузка равна числу "
+            "закреплений в открытой смене. Список отсортирован по нагрузке "
+            "и ID профиля."
+        ),
+        responses={
+            200: WaiterWorkloadSerializer(many=True), **CURRENT_SHIFT_ERRORS,
+        },
+    )
+    def get(self, request):
+        waiters = waiter_workload(get_current_shift())
+        return Response(WaiterWorkloadSerializer(waiters, many=True).data)
+
+
+@extend_schema(tags=["Обслуживание столов"])
+class AutoAssignTableView(ShiftAPIView):
+    allowed_employee_roles = MANAGER_ROLES
+
+    @extend_schema(
+        summary="Автоматически назначить официанта столу",
+        description=(
+            "Доступно владельцу и администратору. Выбирает активного участника "
+            "смены с ролью официанта и наименьшей нагрузкой. При равной "
+            "нагрузке выбирает сотрудника с меньшим ID профиля."
+        ),
+        request=AutoAssignTableSerializer,
+        responses={
+            201: TableAssignmentSerializer,
+            400: OpenApiResponse(description="Укажите ID существующего стола."),
+            409: OpenApiResponse(
+                description="Стол уже закреплён или в смене нет официантов."
+            ),
+            **CURRENT_SHIFT_ERRORS,
+        },
+    )
+    def post(self, request):
+        serializer = AutoAssignTableSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assignment = assign_table(**serializer.validated_data)
+        return Response(
+            TableAssignmentSerializer(assignment).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+@extend_schema(tags=["Обслуживание столов"])
+class ReassignTableView(ShiftAPIView):
+    allowed_employee_roles = MANAGER_ROLES
+
+    @extend_schema(
+        summary="Передать стол другому официанту",
+        description=(
+            "Доступно владельцу и администратору. Новый официант должен "
+            "участвовать в смене и быть активным. Вместе со столом "
+            "ему передаются активные заказы."
+        ),
+        request=ReassignTableSerializer,
+        responses={
+            200: TableAssignmentSerializer,
+            400: OpenApiResponse(
+                description="Укажите ID активного официанта текущей смены."
+            ),
+            **AUTH_ERRORS,
+            404: OpenApiResponse(description="Нет открытой смены или назначения."),
+            409: OpenApiResponse(
+                description="Стол уже закреплён за этим официантом."
+            ),
+        },
+    )
+    def patch(self, request, table_id):
+        serializer = ReassignTableSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        assignment = reassign_table(table_id, **serializer.validated_data)
+        return Response(TableAssignmentSerializer(assignment).data)

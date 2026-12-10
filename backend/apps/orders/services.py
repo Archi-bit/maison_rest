@@ -6,7 +6,9 @@ from django.db.models import Exists, OuterRef, Sum
 from django.utils import timezone
 
 from apps.catalog.models import Dish
-from apps.orders.models import Order, OrderItem, PreparationStatus
+from apps.orders.models import (
+    CLOSED_ORDER_STATUSES, Order, OrderItem, PreparationStatus,
+)
 from apps.reservations.models import Table
 from apps.shifts.models import Shift, TableAssignment
 from apps.shifts.services import get_current_shift
@@ -67,20 +69,22 @@ def create_order(employee, table_id, comment=""):
 
 
 def _get_open_order(orders, order_id):
-    order = (
-        orders.select_related("shift")
-        .select_for_update(of=("self", "shift")).get(pk=order_id)
-    )
-    if order.shift.status != Shift.Status.OPEN:
+    # Передача стола берёт ту же блокировку до изменения заказов и прав.
+    try:
+        shift = Shift.objects.select_for_update(of=("self",)).get(
+            order__pk=order_id
+        )
+    except Shift.DoesNotExist:
+        raise Order.DoesNotExist from None
+    order = orders.select_for_update().get(pk=order_id)
+    if shift.status != Shift.Status.OPEN:
         raise OrderConflict("Смена заказа закрыта.")
     return order
 
 
 def _get_editable_order(employee, order_id):
     order = _get_open_order(orders_for_employee(employee), order_id)
-    if order.status in (
-        Order.Status.SERVED, Order.Status.COMPLETED, Order.Status.CANCELLED,
-    ):
+    if order.status in (Order.Status.SERVED, *CLOSED_ORDER_STATUSES):
         raise OrderConflict("Заказ уже подан, завершён или отменён.")
     return order
 
@@ -150,6 +154,8 @@ def _kitchen_order_status(order):
         order.items.exclude(preparation_status=PreparationStatus.CANCELLED)
         .order_by().values_list("preparation_status", flat=True).distinct()
     )
+    if statuses == {PreparationStatus.SERVED}:
+        return Order.Status.SERVED
     cooked = {PreparationStatus.READY, PreparationStatus.SERVED}
     if statuses and statuses <= cooked:
         return Order.Status.READY
@@ -193,6 +199,19 @@ def kitchen_queue():
     )
 
 
+def ready_items_for_employee(employee):
+    orders = orders_for_employee(employee).filter(
+        shift__status=Shift.Status.OPEN, status__in=KITCHEN_ORDER_STATUSES,
+    )
+    return (
+        OrderItem.objects.filter(
+            order__in=orders, preparation_status=PreparationStatus.READY
+        )
+        .select_related("dish", "order__table")
+        .order_by("cooking_finished_at", "pk")
+    )
+
+
 @transaction.atomic
 def change_preparation_status(item_id, new_status):
     order_id = (
@@ -215,10 +234,26 @@ def change_preparation_status(item_id, new_status):
     timestamp = transitions.get((item.preparation_status, new_status))
     if timestamp is None:
         raise OrderConflict("Недопустимый переход статуса приготовления.")
+    return _save_preparation_status(order, item, new_status, timestamp)
 
-    setattr(item, timestamp, timezone.now())
+
+@transaction.atomic
+def serve_order_item(employee, order_id, item_id):
+    if employee.role != EmployeeProfile.Role.WAITER:
+        raise OrderAccessDenied("Отмечать подачу может только официант.")
+    order = _get_editable_order(employee, order_id)
+    item = order.items.select_related("dish", "order__table").get(pk=item_id)
+    if item.preparation_status != PreparationStatus.READY:
+        raise OrderConflict("Подать можно только готовую позицию.")
+    return _save_preparation_status(
+        order, item, PreparationStatus.SERVED, "served_at"
+    )
+
+
+def _save_preparation_status(order, item, new_status, timestamp_field):
+    setattr(item, timestamp_field, timezone.now())
     item.preparation_status = new_status
-    item.save(update_fields=["preparation_status", timestamp])
+    item.save(update_fields=["preparation_status", timestamp_field])
     order.status = _kitchen_order_status(order)
     order.save(update_fields=["status", "updated_at"])
     return item

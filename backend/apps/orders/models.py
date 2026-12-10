@@ -22,6 +22,9 @@ class PreparationStatus(models.TextChoices):
     CANCELLED = "cancelled", "Отменено"
 
 
+CLOSED_ORDER_STATUSES = (OrderStatus.COMPLETED, OrderStatus.CANCELLED)
+
+
 class Order(models.Model):
     Status = OrderStatus
 
@@ -79,6 +82,7 @@ class OrderItem(models.Model):
     queued_at = models.DateTimeField(null=True, blank=True)
     cooking_started_at = models.DateTimeField(null=True, blank=True)
     cooking_finished_at = models.DateTimeField(null=True, blank=True)
+    served_at = models.DateTimeField(null=True, blank=True)
     line_total = models.GeneratedField(
         expression=models.F("unit_price") * models.F("quantity"),
         output_field=models.DecimalField(max_digits=20, decimal_places=2),

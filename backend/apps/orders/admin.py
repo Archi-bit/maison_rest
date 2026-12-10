@@ -18,7 +18,7 @@ class OrderItemInline(admin.TabularInline):
     model = OrderItem
     fields = (
         "dish", "quantity", "unit_price", "line_total", "comment",
-        "preparation_status", "queued_at",
+        "preparation_status", "queued_at", "served_at",
     )
     readonly_fields = fields
     can_delete = False

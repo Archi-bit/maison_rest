@@ -12,7 +12,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from apps.catalog.models import Dish, KitchenStation
 from apps.orders.models import Order, PreparationStatus
 from apps.reservations.models import Table
-from apps.shifts.models import Shift
+from apps.shifts.models import Shift, TableAssignment
 from apps.staff.models import EmployeeProfile
 
 
@@ -89,3 +89,35 @@ class KitchenConcurrencyTest(TransactionTestCase):
         self.assertIsNotNone(self.item.cooking_started_at)
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, Order.Status.PREPARING)
+
+    def test_only_one_concurrent_serve_updates_the_item(self):
+        client = APIClient()
+        self.assertEqual(
+            client.post(self.dispatch_url, **self.credentials).status_code, 200
+        )
+        for route in ("kitchen-start", "kitchen-ready"):
+            response = client.post(
+                reverse(f"orders:{route}", args=[self.item.pk]),
+                **self.credentials,
+            )
+            self.assertEqual(response.status_code, 200)
+
+        user = get_user_model().objects.create_user(username="waiter")
+        waiter = EmployeeProfile.objects.create(
+            user=user, role=EmployeeProfile.Role.WAITER
+        )
+        TableAssignment.objects.create(
+            shift=self.order.shift, table=self.order.table, waiter=waiter
+        )
+        access = RefreshToken.for_user(user).access_token
+        self.credentials = {"HTTP_AUTHORIZATION": f"Bearer {access}"}
+        url = reverse("orders:serve-item", args=[self.order.pk, self.item.pk])
+
+        responses = self.post_concurrently(url)
+
+        self.assertCountEqual([code for code, _ in responses], [200, 409])
+        self.item.refresh_from_db()
+        self.order.refresh_from_db()
+        self.assertEqual(self.item.preparation_status, PreparationStatus.SERVED)
+        self.assertIsNotNone(self.item.served_at)
+        self.assertEqual(self.order.status, Order.Status.SERVED)

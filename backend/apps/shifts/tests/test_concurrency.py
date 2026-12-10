@@ -28,7 +28,8 @@ class ShiftConcurrencyTest(TransactionTestCase):
         return EmployeeProfile.objects.create(user=user, role=role)
 
     def post_concurrently(
-        self, route, first_payload=None, second_payload=None
+        self, route, first_payload=None, second_payload=None,
+        *, expected_statuses=(201, 409),
     ):
         barrier = Barrier(2)
         url = reverse(f"shifts:{route}")
@@ -55,7 +56,7 @@ class ShiftConcurrencyTest(TransactionTestCase):
             )
             responses = [future.result(timeout=15) for future in futures]
         self.assertCountEqual(
-            [response.status_code for response in responses], [201, 409]
+            [response.status_code for response in responses], expected_statuses
         )
         return next(
             response.json() for response in responses
@@ -92,3 +93,39 @@ class ShiftConcurrencyTest(TransactionTestCase):
         )
         assignment = TableAssignment.objects.get(shift=shift, table=table)
         self.assertEqual(assignment.waiter_id, created["waiter"]["id"])
+
+    def test_concurrent_automatic_assignments_create_one_record(self):
+        shift = Shift.objects.create(opened_by=self.owner)
+        ShiftEmployee.objects.create(shift=shift, employee=self.waiter)
+        table = Table.objects.create(number=1)
+        payload = {"table_id": table.pk}
+
+        created = self.post_concurrently(
+            "table-assignment-auto", payload, payload
+        )
+
+        assignment = TableAssignment.objects.get(shift=shift, table=table)
+        self.assertEqual(assignment.pk, created["id"])
+        self.assertEqual(assignment.waiter_id, self.waiter.pk)
+
+    def test_concurrent_automatic_assignments_balance_different_tables(self):
+        shift = Shift.objects.create(opened_by=self.owner)
+        second_waiter = self.create_employee(
+            "waiter2", EmployeeProfile.Role.WAITER
+        )
+        ShiftEmployee.objects.create(shift=shift, employee=self.waiter)
+        ShiftEmployee.objects.create(shift=shift, employee=second_waiter)
+        first_table = Table.objects.create(number=1)
+        second_table = Table.objects.create(number=2)
+
+        self.post_concurrently(
+            "table-assignment-auto",
+            {"table_id": first_table.pk},
+            {"table_id": second_table.pk},
+            expected_statuses=(201, 201),
+        )
+
+        self.assertCountEqual(
+            shift.table_assignments.values_list("waiter_id", flat=True),
+            [self.waiter.pk, second_waiter.pk],
+        )

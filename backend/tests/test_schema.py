@@ -25,10 +25,16 @@ class SchemaTest(SimpleTestCase):
                 "/api/v1/shifts/current/": {"get"},
                 "/api/v1/shifts/current/employees/": {"get", "post"},
                 "/api/v1/shifts/current/table-assignments/": {"get", "post"},
+                "/api/v1/shifts/current/my-tables/": {"get"},
+                "/api/v1/shifts/current/waiter-workload/": {"get"},
+                "/api/v1/shifts/current/table-assignments/auto/": {"post"},
+                "/api/v1/shifts/current/table-assignments/{table_id}/": {"patch"},
                 "/api/v1/orders/": {"get", "post"},
+                "/api/v1/orders/ready-items/": {"get"},
                 "/api/v1/orders/{order_id}/": {"get", "patch"},
                 "/api/v1/orders/{order_id}/items/": {"post"},
                 "/api/v1/orders/{order_id}/items/{item_id}/": {"patch", "delete"},
+                "/api/v1/orders/{order_id}/items/{item_id}/serve/": {"post"},
                 "/api/v1/orders/{order_id}/send-to-kitchen/": {"post"},
                 "/api/v1/orders/kitchen/queue/": {"get"},
                 "/api/v1/orders/kitchen/queue/{item_id}/": {"get"},
@@ -269,6 +275,58 @@ class SchemaTest(SimpleTestCase):
                 path = f"drf_spectacular_sidecar/swagger-ui-dist/{asset}"
                 self.assertContains(response, f"/static/{path}")
                 self.assertIsNotNone(finders.find(path))
+
+    def test_schema_describes_table_service_permissions_and_payloads(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        schema = response.json()
+        schemas = schema["components"]["schemas"]
+        cases = (
+            ("shifts/current/my-tables/", "get", {"200", "404"}, None, set()),
+            ("shifts/current/waiter-workload/", "get", {"200", "404"}, None, set()),
+            (
+                "shifts/current/table-assignments/auto/", "post",
+                {"201", "400", "404", "409"}, "table_id", set(),
+            ),
+            (
+                "shifts/current/table-assignments/{table_id}/", "patch",
+                {"200", "400", "404", "409"}, "waiter_id", {"table_id"},
+            ),
+            ("orders/ready-items/", "get", {"200"}, None, set()),
+            (
+                "orders/{order_id}/items/{item_id}/serve/", "post",
+                {"200", "404", "409"}, None, {"order_id", "item_id"},
+            ),
+        )
+        for suffix, method, codes, body_field, path_fields in cases:
+            with self.subTest(suffix=suffix):
+                operation = schema["paths"][f"/api/v1/{suffix}"][method]
+                self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                self.assertEqual(operation["tags"], ["Обслуживание столов"])
+                self.assertEqual(set(operation["responses"]), codes | {"401", "403"})
+                parameters = operation.get("parameters", ())
+                self.assertEqual(
+                    {param["name"] for param in parameters if param["in"] == "path"},
+                    path_fields,
+                )
+                if body_field is None:
+                    self.assertNotIn("requestBody", operation)
+                else:
+                    ref = operation["requestBody"]["content"][
+                        "application/json"
+                    ]["schema"]["$ref"]
+                    self.assertEqual(
+                        set(schemas[ref.rsplit("/", 1)[-1]]["properties"]),
+                        {body_field},
+                    )
+
+        service_table = schemas["ServiceTable"]["properties"]
+        self.assertTrue({
+            "table_id", "table_number", "capacity", "status",
+            "active_orders", "ready_item_count",
+        }.issubset(service_table))
+        self.assertIn("served_at", schemas["ServedItem"]["properties"])
 
     def test_schema_documents_public_password_reset_operations(self):
         response = self.client.get(

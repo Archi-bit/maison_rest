@@ -9,7 +9,9 @@ from apps.orders.views import (
     OrderItemDetailView,
     OrderItemsView,
     OrderListView,
+    ReadyItemsView,
     SendOrderToKitchenView,
+    ServeOrderItemView,
 )
 
 
@@ -17,6 +19,7 @@ app_name = "orders"
 
 urlpatterns = [
     path("", OrderListView.as_view(), name="list"),
+    path("ready-items/", ReadyItemsView.as_view(), name="ready-items"),
     path("<int:order_id>/", OrderDetailView.as_view(), name="detail"),
     path(
         "<int:order_id>/send-to-kitchen/",
@@ -28,6 +31,11 @@ urlpatterns = [
         "<int:order_id>/items/<int:item_id>/",
         OrderItemDetailView.as_view(),
         name="item-detail",
+    ),
+    path(
+        "<int:order_id>/items/<int:item_id>/serve/",
+        ServeOrderItemView.as_view(),
+        name="serve-item",
     ),
     path("kitchen/queue/", KitchenQueueView.as_view(), name="kitchen-queue"),
     path(

@@ -23,6 +23,7 @@ from apps.orders.serializers import (
     OrderFiltersSerializer,
     OrderItemSerializer,
     OrderSerializer,
+    ServedItemSerializer,
 )
 from apps.orders.services import (
     MANAGER_ROLES,
@@ -34,7 +35,9 @@ from apps.orders.services import (
     delete_order_item,
     kitchen_queue,
     orders_for_employee,
+    ready_items_for_employee,
     send_order_to_kitchen,
+    serve_order_item,
     update_order,
     update_order_item,
 )
@@ -165,7 +168,14 @@ class OrderDetailView(OrderDetailAPIView):
     @transaction.atomic
     def get(self, request, order_id):
         # Фиксируем состояние заказа до чтения его позиций.
-        order = self.get_queryset().select_for_update().get(pk=order_id)
+        orders = self.get_queryset()
+        order = orders.select_for_update().get(pk=order_id)
+        # Пока запрос ждал блокировку, стол мог перейти к другому официанту.
+        if (
+            request.user.employee_profile.role == EmployeeProfile.Role.WAITER
+            and not orders.filter(pk=order_id).exists()
+        ):
+            raise Order.DoesNotExist
         return self.detail_response(order)
 
     @extend_schema(
@@ -256,6 +266,42 @@ class SendOrderToKitchenView(OrderDetailAPIView):
     def post(self, request, order_id):
         order = send_order_to_kitchen(request.user.employee_profile, order_id)
         return self.detail_response(order)
+
+
+@extend_schema(tags=["Обслуживание столов"])
+class ReadyItemsView(OrderAPIView):
+    @extend_schema(
+        summary="Получить позиции, готовые к подаче",
+        description=(
+            "Официант видит готовые позиции своих столов в открытой смене. "
+            "Владелец и администратор видят все готовые позиции смены."
+        ),
+        responses={200: KitchenItemSerializer(many=True), **AUTH_ERRORS},
+    )
+    def get(self, request):
+        items = ready_items_for_employee(request.user.employee_profile)
+        return Response(KitchenItemSerializer(items, many=True).data)
+
+
+@extend_schema(tags=["Обслуживание столов"])
+class ServeOrderItemView(OrderAPIView):
+    allowed_employee_roles = (EmployeeProfile.Role.WAITER,)
+
+    @extend_schema(
+        summary="Отметить позицию заказа поданной",
+        description=(
+            "Официант закреплённого стола переводит позицию из ready в served. "
+            "После подачи всех активных позиций заказ получает статус served."
+        ),
+        request=None,
+        responses={
+            200: ServedItemSerializer, 404: NOT_FOUND,
+            409: PREPARATION_CONFLICT, **AUTH_ERRORS,
+        },
+    )
+    def post(self, request, order_id, item_id):
+        item = serve_order_item(request.user.employee_profile, order_id, item_id)
+        return Response(ServedItemSerializer(item).data)
 
 
 @extend_schema(tags=["Кухня"])
