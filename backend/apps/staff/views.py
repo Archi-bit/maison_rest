@@ -27,16 +27,20 @@ from apps.staff.serializers import (
     StaffTokenRefreshSerializer,
 )
 from apps.staff.services import send_staff_password_reset
+from config.schema import (
+    DetailErrorSerializer, JWTErrorSerializer, VALIDATION_ERROR_SCHEMA,
+)
 
 
 @extend_schema(
     tags=["Сотрудники"],
     summary="Вход сотрудника",
+    description="Выдаёт access и refresh для активной учётной записи сотрудника.",
     request=TokenObtainPairSerializer,
     responses={
         200: TokenObtainPairSerializer,
-        400: OpenApiResponse(description="Не передан логин или пароль."),
-        401: OpenApiResponse(description="Вход отклонён."),
+        400: OpenApiResponse(VALIDATION_ERROR_SCHEMA, "Не передан логин или пароль."),
+        401: OpenApiResponse(JWTErrorSerializer, "Вход отклонён."),
     },
 )
 @method_decorator(never_cache, name="dispatch")
@@ -47,11 +51,12 @@ class StaffLoginView(TokenObtainPairView):
 @extend_schema(
     tags=["Сотрудники"],
     summary="Обновление access-токена",
+    description="Принимает refresh-токен и возвращает новый access-токен.",
     request=TokenRefreshSerializer,
     responses={
         200: TokenRefreshSerializer,
-        400: OpenApiResponse(description="Не передан refresh-токен."),
-        401: OpenApiResponse(description="Обновление токена отклонено."),
+        400: OpenApiResponse(VALIDATION_ERROR_SCHEMA, "Не передан refresh-токен."),
+        401: OpenApiResponse(JWTErrorSerializer, "Обновление токена отклонено."),
     },
 )
 @method_decorator(never_cache, name="dispatch")
@@ -65,9 +70,11 @@ class StaffTokenRefreshView(TokenRefreshView):
     responses={
         200: EmployeeProfileSerializer,
         401: OpenApiResponse(
+            JWTErrorSerializer,
             description="Требуется действующий JWT и активная учётная запись."
         ),
         403: OpenApiResponse(
+            DetailErrorSerializer,
             description="Требуется профиль сотрудника с допустимой ролью."
         ),
     },
@@ -102,8 +109,10 @@ class StaffPasswordResetBaseView(GenericAPIView):
     description="Ответ одинаков для всех корректных адресов электронной почты.",
     responses={
         200: StaffPasswordResetResponseSerializer,
-        400: OpenApiResponse(description="Поле email отсутствует или некорректно."),
-        429: OpenApiResponse(description="Превышен лимит запросов с IP-адреса."),
+        400: OpenApiResponse(
+            VALIDATION_ERROR_SCHEMA, "Поле email отсутствует или некорректно."
+        ),
+        429: OpenApiResponse(DetailErrorSerializer, "Превышен лимит запросов с IP-адреса."),
     },
 )
 class StaffPasswordResetView(StaffPasswordResetBaseView):
@@ -126,9 +135,10 @@ class StaffPasswordResetView(StaffPasswordResetBaseView):
     responses={
         200: StaffPasswordResetResponseSerializer,
         400: OpenApiResponse(
+            VALIDATION_ERROR_SCHEMA,
             description="Ошибка в полях запроса, пароле или сроке действия ссылки."
         ),
-        429: OpenApiResponse(description="Превышен лимит запросов с IP-адреса."),
+        429: OpenApiResponse(DetailErrorSerializer, "Превышен лимит запросов с IP-адреса."),
     },
 )
 class StaffPasswordResetConfirmView(StaffPasswordResetBaseView):

@@ -1,7 +1,6 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Prefetch, prefetch_related_objects
-from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics, mixins, status
 from rest_framework.exceptions import (
@@ -48,14 +47,15 @@ from apps.orders.services import (
 )
 from apps.staff.models import EmployeeProfile
 from apps.staff.permissions import IsEmployee
+from config.schema import JWTErrorSerializer, VALIDATION_ERROR_SCHEMA
 
 
 AUTH_ERRORS = {
-    401: OpenApiResponse(OrderErrorSerializer, "Требуется Bearer JWT."),
+    401: OpenApiResponse(JWTErrorSerializer, "Требуется Bearer JWT."),
     403: OpenApiResponse(OrderErrorSerializer, "Недостаточно прав."),
 }
 INVALID_REQUEST = OpenApiResponse(
-    OpenApiTypes.OBJECT, "Ошибки валидации с указанием полей."
+    VALIDATION_ERROR_SCHEMA, "Ошибки валидации с указанием полей."
 )
 NOT_FOUND = OpenApiResponse(
     OrderErrorSerializer, "Заказ или позиция не найдены."
@@ -134,13 +134,17 @@ class OrderListView(mixins.ListModelMixin, OrderAPIView):
         summary="Создать заказ",
         description=(
             "Заказ создаётся в открытой смене. Официант может создать заказ "
-            "для закреплённого за ним стола."
+            "для закреплённого за ним стола. При действующей подтверждённой "
+            "брони сначала отметьте посадку гостей."
         ),
         request=CreateOrderSerializer,
         responses={
             201: OrderSerializer,
             400: INVALID_REQUEST,
-            409: OpenApiResponse(OrderErrorSerializer, "Открытой смены нет."),
+            409: OpenApiResponse(
+                OrderErrorSerializer,
+                "Нет открытой смены или гости по текущей брони ещё не заняли стол.",
+            ),
             **AUTH_ERRORS,
         },
     )
@@ -324,7 +328,8 @@ class CompleteOrderView(OrderDetailAPIView):
         summary="Завершить обслуживание заказа",
         description=(
             "Владелец, администратор или официант закреплённого стола "
-            "завершает заказ открытой смены после подачи и полной оплаты."
+            "завершает заказ открытой смены после подачи и полной оплаты. "
+            "Завершение последнего заказа освобождает стол и завершает бронь."
         ),
         request=None,
         responses={

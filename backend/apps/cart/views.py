@@ -31,6 +31,7 @@ from apps.cart.services import (
     get_cart_total_quantity,
     update_cart_item_quantity,
 )
+from config.schema import DetailErrorSerializer, VALIDATION_ERROR_SCHEMA
 
 
 CART_TOKEN = OpenApiParameter(
@@ -43,6 +44,18 @@ OPTIONAL_CART_TOKEN = OpenApiParameter(
 CART_TOKEN_RESPONSE = OpenApiParameter(
     "X-Cart-Token", OpenApiTypes.UUID, OpenApiParameter.HEADER,
     response=[200, 201, 204],
+)
+INVALID_TOKEN = OpenApiResponse(
+    DetailErrorSerializer, "X-Cart-Token отсутствует или некорректен."
+)
+CART_NOT_FOUND = OpenApiResponse(
+    DetailErrorSerializer, "Корзина с таким токеном не найдена."
+)
+CART_ITEM_NOT_FOUND = OpenApiResponse(
+    DetailErrorSerializer, "Корзина или её позиция не найдена."
+)
+INVALID_ITEM = OpenApiResponse(
+    VALIDATION_ERROR_SCHEMA, "Ошибка токена, блюда или количества."
 )
 
 
@@ -73,10 +86,8 @@ def _cart_response(cart, payload=None, response_status=status.HTTP_200_OK):
         parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
         responses={
             200: CartSummarySerializer,
-            400: OpenApiResponse(
-                description="X-Cart-Token отсутствует или некорректен."
-            ),
-            404: OpenApiResponse(description="Корзина с таким токеном не найдена."),
+            400: INVALID_TOKEN,
+            404: CART_NOT_FOUND,
         },
     ),
     post=extend_schema(
@@ -87,8 +98,8 @@ def _cart_response(cart, payload=None, response_status=status.HTTP_200_OK):
         responses={
             200: CartSummarySerializer,
             201: CartSummarySerializer,
-            400: OpenApiResponse(description="Некорректный X-Cart-Token."),
-            404: OpenApiResponse(description="Корзина с таким токеном не найдена."),
+            400: INVALID_TOKEN,
+            404: CART_NOT_FOUND,
         },
     ),
 )
@@ -117,13 +128,14 @@ def guest_cart(request):
 @extend_schema(
     tags=["Корзина"],
     summary="Добавить блюдо в гостевую корзину",
+    description="Доступное блюдо добавляется к имеющейся позиции или создаёт новую.",
     parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
     request=CartItemSerializer,
     responses={
         200: CartItemSerializer,
         201: CartItemSerializer,
-        400: OpenApiResponse(description="Ошибка токена, блюда или количества."),
-        404: OpenApiResponse(description="Корзина с таким токеном не найдена."),
+        400: INVALID_ITEM,
+        404: CART_NOT_FOUND,
     },
 )
 @api_view(["POST"])
@@ -153,8 +165,8 @@ def cart_items(request):
         request=CartItemQuantitySerializer,
         responses={
             200: CartItemSerializer,
-            400: OpenApiResponse(description="Ошибка токена или количества."),
-            404: OpenApiResponse(description="Корзина или её позиция не найдена."),
+            400: INVALID_ITEM,
+            404: CART_ITEM_NOT_FOUND,
         },
     ),
     delete=extend_schema(
@@ -163,10 +175,8 @@ def cart_items(request):
         parameters=[CART_TOKEN, CART_TOKEN_RESPONSE],
         responses={
             204: None,
-            400: OpenApiResponse(
-                description="X-Cart-Token отсутствует или некорректен."
-            ),
-            404: OpenApiResponse(description="Корзина или её позиция не найдена."),
+            400: INVALID_TOKEN,
+            404: CART_ITEM_NOT_FOUND,
         },
     ),
 )
@@ -188,4 +198,6 @@ def cart_item_detail(request, item_id):
         )
     except CartItem.DoesNotExist:
         raise NotFound("Позиция корзины не найдена.") from None
+    except DjangoValidationError as exc:
+        raise ValidationError(exc.message_dict) from None
     return _cart_response(cart, CartItemSerializer(item).data)

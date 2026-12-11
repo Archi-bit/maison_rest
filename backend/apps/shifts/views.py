@@ -1,6 +1,6 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Prefetch
+from django.db.models import Exists, OuterRef, Prefetch
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotFound, ValidationError
@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.orders.models import CLOSED_ORDER_STATUSES, Order, OrderItem
+from apps.reservations.models import Reservation
 from apps.shifts.models import Shift, TableAssignment
 from apps.shifts.serializers import (
     AddShiftEmployeeSerializer,
@@ -36,15 +37,18 @@ from apps.shifts.services import (
 )
 from apps.staff.models import EmployeeProfile
 from apps.staff.permissions import IsEmployee
+from config.schema import (
+    DetailErrorSerializer, JWTErrorSerializer, VALIDATION_ERROR_SCHEMA,
+)
 
 
 AUTH_ERRORS = {
-    401: OpenApiResponse(description="Требуется действующий Bearer JWT."),
-    403: OpenApiResponse(description="У сотрудника нет доступа к операции."),
+    401: OpenApiResponse(JWTErrorSerializer, "Требуется действующий Bearer JWT."),
+    403: OpenApiResponse(DetailErrorSerializer, "У сотрудника нет доступа к операции."),
 }
 CURRENT_SHIFT_ERRORS = {
     **AUTH_ERRORS,
-    404: OpenApiResponse(description="Открытой смены нет."),
+    404: OpenApiResponse(DetailErrorSerializer, "Открытой смены нет."),
 }
 
 
@@ -92,7 +96,7 @@ class OpenShiftView(ShiftAPIView):
         responses={
             201: ShiftSerializer,
             **AUTH_ERRORS,
-            409: OpenApiResponse(description="Рабочая смена уже открыта."),
+            409: OpenApiResponse(DetailErrorSerializer, "Рабочая смена уже открыта."),
         },
     )
     def post(self, request):
@@ -117,15 +121,16 @@ class CloseCurrentShiftView(ShiftAPIView):
         summary="Закрыть текущую рабочую смену",
         description=(
             "Доступно владельцу и администратору после завершения всех "
-            "действующих заказов. ID защищает следующую смену при повторе."
+            "действующих заказов и обслуживания по бронированиям. "
+            "ID защищает следующую смену при повторе."
         ),
         request=CloseShiftSerializer,
         responses={
             200: ClosedShiftSerializer,
-            400: OpenApiResponse(description="Укажите ID текущей смены."),
-            404: OpenApiResponse(description="Рабочая смена не найдена."),
+            400: OpenApiResponse(VALIDATION_ERROR_SCHEMA, "Укажите ID текущей смены."),
+            404: OpenApiResponse(DetailErrorSerializer, "Рабочая смена не найдена."),
             409: OpenApiResponse(
-                description="Смена уже закрыта или есть действующие заказы."
+                DetailErrorSerializer, "Смена уже закрыта или обслуживание продолжается."
             ),
             **AUTH_ERRORS,
         },
@@ -151,7 +156,7 @@ class ClosedShiftView(ShiftAPIView):
         description="Доступно владельцу и администратору.",
         responses={
             200: ClosedShiftSerializer,
-            404: OpenApiResponse(description="Закрытая смена не найдена."),
+            404: OpenApiResponse(DetailErrorSerializer, "Закрытая смена не найдена."),
             **AUTH_ERRORS,
         },
     )
@@ -185,11 +190,11 @@ class ShiftEmployeesView(ShiftAPIView):
         responses={
             201: ShiftEmployeeSerializer,
             400: OpenApiResponse(
-                description="Укажите ID активного сотрудника."
+                VALIDATION_ERROR_SCHEMA, "Укажите ID активного сотрудника."
             ),
             **CURRENT_SHIFT_ERRORS,
             409: OpenApiResponse(
-                description="Сотрудник уже участвует в смене."
+                DetailErrorSerializer, "Сотрудник уже участвует в смене."
             ),
         },
     )
@@ -229,11 +234,11 @@ class TableAssignmentsView(ShiftAPIView):
         responses={
             201: TableAssignmentSerializer,
             400: OpenApiResponse(
-                description="Укажите ID стола и официанта из текущей смены."
+                VALIDATION_ERROR_SCHEMA, "Укажите ID стола и официанта из текущей смены."
             ),
             **CURRENT_SHIFT_ERRORS,
             409: OpenApiResponse(
-                description="Стол уже закреплён в текущей смене."
+                DetailErrorSerializer, "Стол уже закреплён в текущей смене."
             ),
         },
     )
@@ -252,11 +257,12 @@ class MyTablesView(ShiftAPIView):
     allowed_employee_roles = (*MANAGER_ROLES, EmployeeProfile.Role.WAITER)
 
     @extend_schema(
-        summary="Получить столы с активными заказами",
+        summary="Получить закреплённые столы и состояние обслуживания",
         description=(
             "Официант видит свои столы, владелец и администратор — все столы "
             "текущей смены с назначениями. Статус assigned означает, что стол "
-            "закреплён, occupied — что у него есть активный заказ. "
+            "закреплён, occupied — что у него есть активный заказ или гости "
+            "заняли его по бронированию. "
             "Вместимость равна null, если её ещё не указали."
         ),
         responses={
@@ -279,6 +285,9 @@ class MyTablesView(ShiftAPIView):
         )
         assignments = (
             _visible_assignments(shift, request.user.employee_profile)
+            .annotate(has_seated_reservation=Exists(shift.reservations.filter(
+                table_id=OuterRef("table_id"), status=Reservation.Status.SEATED,
+            )))
             .order_by("table__number")
             .prefetch_related(Prefetch(
                 "table__order_set", queryset=active_orders,
@@ -322,9 +331,9 @@ class AutoAssignTableView(ShiftAPIView):
         request=AutoAssignTableSerializer,
         responses={
             201: TableAssignmentSerializer,
-            400: OpenApiResponse(description="Укажите ID существующего стола."),
+            400: OpenApiResponse(VALIDATION_ERROR_SCHEMA, "Укажите ID существующего стола."),
             409: OpenApiResponse(
-                description="Стол уже закреплён или в смене нет официантов."
+                DetailErrorSerializer, "Стол уже закреплён или в смене нет официантов."
             ),
             **CURRENT_SHIFT_ERRORS,
         },
@@ -354,12 +363,12 @@ class ReassignTableView(ShiftAPIView):
         responses={
             200: TableAssignmentSerializer,
             400: OpenApiResponse(
-                description="Укажите ID активного официанта текущей смены."
+                VALIDATION_ERROR_SCHEMA, "Укажите ID активного официанта текущей смены."
             ),
             **AUTH_ERRORS,
-            404: OpenApiResponse(description="Нет открытой смены или назначения."),
+            404: OpenApiResponse(DetailErrorSerializer, "Нет открытой смены или назначения."),
             409: OpenApiResponse(
-                description="Стол уже закреплён за этим официантом."
+                DetailErrorSerializer, "Стол уже закреплён за этим официантом."
             ),
         },
     )

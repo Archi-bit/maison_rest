@@ -6,6 +6,7 @@ from django.db import transaction
 from django.db.models import Sum
 
 from apps.cart.models import Cart, CartItem
+from apps.catalog.models import Dish
 
 MAX_ITEM_QUANTITY = 2_147_483_647
 
@@ -46,9 +47,18 @@ def get_cart_total_price(cart):
     )
 
 
+def _check_dish_availability(dish_id):
+    available_dishes = Dish.objects.select_for_update(no_key=True).filter(
+        pk=dish_id, is_available=True,
+    )
+    if not available_dishes.exists():
+        raise ValidationError({"dish_id": "Блюдо не найдено или недоступно."})
+
+
 @transaction.atomic
 def add_cart_item(cart, dish, quantity):
     cart = Cart.objects.select_for_update().get(pk=cart.pk)
+    _check_dish_availability(dish.pk)
     item, created = CartItem.objects.get_or_create(
         cart=cart, dish=dish, defaults={"quantity": quantity}
     )
@@ -68,6 +78,7 @@ def add_cart_item(cart, dish, quantity):
 def update_cart_item_quantity(cart, item_id, quantity):
     cart = Cart.objects.select_for_update().get(pk=cart.pk)
     item = CartItem.objects.get(cart=cart, pk=item_id)
+    _check_dish_availability(item.dish_id)
     item.quantity = quantity
     item.save(update_fields=["quantity"])
     cart.save(update_fields=["updated_at"])

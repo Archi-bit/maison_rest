@@ -9,7 +9,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.catalog.models import Dish
 from apps.orders.models import Order, OrderItem
-from apps.reservations.models import Table
+from apps.reservations.models import Reservation, Table
 from apps.shifts.models import Shift, ShiftEmployee, TableAssignment
 from apps.staff.models import EmployeeProfile
 
@@ -103,6 +103,26 @@ class OrderAPITest(APITestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["dish_id"], self.dish.pk)
         self.assertEqual(items[0]["quantity"], 2)
+
+    def test_current_party_can_order_when_next_reservation_has_started(self):
+        now = timezone.now()
+        next_start = now - timedelta(minutes=5)
+        Reservation.objects.create(
+            table=self.table, shift=self.shift, status=Reservation.Status.SEATED,
+            guest_name="Гости за столом", party_size=2,
+            starts_at=now - timedelta(hours=1), ends_at=next_start,
+        )
+        Reservation.objects.create(
+            table=self.table, status=Reservation.Status.CONFIRMED,
+            guest_name="Следующие гости", party_size=2,
+            starts_at=next_start, ends_at=now + timedelta(hours=1),
+        )
+        self.authenticate(self.waiter.user)
+
+        response = self.client.post(self.list_url, {"table_id": self.table.pk})
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["employee_id"], self.waiter.pk)
 
     def test_list_filters_and_search(self):
         order = self.create_order()

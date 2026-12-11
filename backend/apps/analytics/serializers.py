@@ -111,7 +111,7 @@ class PopularDishSerializer(serializers.Serializer):
     dish_id = serializers.IntegerField()
     name = serializers.CharField()
     category = serializers.CharField(
-        allow_null=True, help_text="Категория. Пока возвращается null."
+        allow_null=True, help_text="Текущая категория блюда, если она указана."
     )
     quantity_sold = serializers.IntegerField()
     revenue = MoneyField(

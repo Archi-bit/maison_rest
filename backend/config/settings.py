@@ -122,9 +122,9 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "MAISON Restaurant API",
     "DESCRIPTION": (
-        "Гостевая корзина, сотрудники, рабочие смены, заказы и кухня. "
-        "Для профиля, смен, заказов и кухни передайте Bearer JWT, "
-        "для корзины — X-Cart-Token. API каталога и бронирования пока не реализованы."
+        "Публичный каталог, гостевая корзина, бронирование и внутренний API "
+        "ресторана. Для защищённых операций используйте access-токен сотрудника "
+        "в кнопке Authorize. Для корзины передавайте X-Cart-Token."
     ),
     "VERSION": "1.0.0",
     "SERVE_AUTHENTICATION": [],
@@ -136,6 +136,7 @@ SPECTACULAR_SETTINGS = {
         "OrderStatusEnum": "apps.orders.models.OrderStatus",
         "KitchenStationEnum": "apps.catalog.models.KitchenStation",
         "PreparationStatusEnum": "apps.orders.models.PreparationStatus",
+        "ReservationStatusEnum": "apps.reservations.models.ReservationStatus",
     },
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
@@ -198,5 +199,5 @@ CORS_ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 CORS_ALLOW_HEADERS = (*default_headers, "x-cart-token")
-CORS_EXPOSE_HEADERS = ["X-Cart-Token"]
+CORS_EXPOSE_HEADERS = ["X-Cart-Token", "Content-Disposition"]
 CORS_URLS_REGEX = r"^/api/.*$"

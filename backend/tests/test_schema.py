@@ -9,10 +9,28 @@ class SchemaTest(SimpleTestCase):
         )
         self.assertEqual(response.status_code, 200)
         paths = response.json()["paths"]
+        operation_ids = set()
+        for url, methods in paths.items():
+            for method, operation in methods.items():
+                with self.subTest(url=url, method=method):
+                    self.assertNotIn(operation["operationId"], operation_ids)
+                    operation_ids.add(operation["operationId"])
+                    self.assertTrue(operation["summary"])
+                    self.assertTrue(operation["tags"])
+                    for code, details in operation["responses"].items():
+                        if code != "204":
+                            self.assertIn("content", details, f"HTTP {code}")
         self.assertEqual(
             {path: set(operations) for path, operations in paths.items()},
             {
                 "/api/v1/health/": {"get"},
+                "/api/v1/catalog/categories/": {"get"},
+                "/api/v1/catalog/dishes/": {"get"},
+                "/api/v1/reservations/": {"get", "post"},
+                "/api/v1/reservations/tables/": {"get"},
+                "/api/v1/reservations/{reservation_id}/confirm/": {"post"},
+                "/api/v1/reservations/{reservation_id}/seat/": {"post"},
+                "/api/v1/reservations/{reservation_id}/cancel/": {"post"},
                 "/api/v1/analytics/summary/": {"get"},
                 "/api/v1/analytics/dishes/": {"get"},
                 "/api/v1/analytics/payment-methods/": {"get"},

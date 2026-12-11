@@ -75,7 +75,9 @@ class ServiceTableSerializer(TableAssignmentSerializer):
         read_only_fields = fields
 
     def get_status(self, assignment) -> Literal["assigned", "occupied"]:
-        return "occupied" if assignment.table.active_orders else "assigned"
+        if assignment.has_seated_reservation or assignment.table.active_orders:
+            return "occupied"
+        return "assigned"
 
     def get_ready_item_count(self, assignment) -> int:
         return sum(

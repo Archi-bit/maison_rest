@@ -131,6 +131,21 @@ class PaymentAPITest(APITestCase):
         self.assertEqual(self.client.post(self.order_url("complete")).status_code, 409)
         self.assertFalse(Payment.objects.exists())
 
+    def test_legacy_total_excludes_cancelled_items_when_registering_payment(self):
+        cancelled_item_id = self.add_item(quantity=1)
+        self.add_item(quantity=2)
+        self.order.items.filter(pk=cancelled_item_id).update(
+            preparation_status=PreparationStatus.CANCELLED,
+        )
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total, Decimal("375.30"))
+
+        payment = self.pay()
+        self.assertEqual(payment.status_code, 201)
+        self.assertEqual(payment.json()["amount"], "250.20")
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.total, Decimal("250.20"))
+
     def test_rejects_order_with_zero_total(self):
         Dish.objects.filter(pk=self.dish.pk).update(price="0.00")
         self.add_item()

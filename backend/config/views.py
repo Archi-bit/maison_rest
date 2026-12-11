@@ -15,6 +15,9 @@ def health(request):
 
 
 @extend_schema(
+    tags=["Проверка API"],
+    summary="Проверить доступность API",
+    description="Проверяет HTTP-ответ приложения без обращения к PostgreSQL.",
     responses=inline_serializer(
         name="HealthResponse",
         fields={

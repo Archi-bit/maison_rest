@@ -1,7 +1,7 @@
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
-from django.db.models import CharField, Count, F, Q, Sum, Value
+from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 
 from apps.orders.models import Order, OrderItem, Payment, PreparationStatus
@@ -80,11 +80,12 @@ def popular_dishes(
     sort_field = "quantity_sold" if sort == "quantity" else "revenue"
     return (
         _sold_items(payments)
-        .values("dish_id", name=F("dish__name"))
+        .values(
+            "dish_id", name=F("dish__name"), category=F("dish__category__name"),
+        )
         .annotate(
             quantity_sold=Sum("quantity"),
             revenue=Sum("line_total"),
-            category=Value(None, output_field=CharField()),
         )
         .order_by(f"-{sort_field}", "dish_id")[:limit]
     )

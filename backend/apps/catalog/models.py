@@ -1,7 +1,7 @@
 from decimal import Decimal
+
 from django.core.validators import MinValueValidator
 from django.db import models
-
 
 
 class KitchenStation(models.TextChoices):
@@ -9,6 +9,13 @@ class KitchenStation(models.TextChoices):
     COLD = "cold", "Холодный цех"
     BAR = "bar", "Бар"
     DESSERTS = "desserts", "Десерты"
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=255, unique=True)
+
+    def __str__(self):
+        return self.name
 
 
 class Dish(models.Model):
@@ -20,7 +27,13 @@ class Dish(models.Model):
     )
     is_available = models.BooleanField(default=True)
     kitchen_station = models.CharField(
-        max_length=8, choices=KitchenStation.choices, default=KitchenStation.HOT
+        max_length=8,
+        choices=KitchenStation.choices,
+        default=KitchenStation.HOT,
+    )
+    category = models.ForeignKey(
+        Category, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="dishes",
     )
 
     class Meta:

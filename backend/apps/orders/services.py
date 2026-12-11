@@ -9,7 +9,7 @@ from apps.catalog.models import Dish
 from apps.orders.models import (
     CLOSED_ORDER_STATUSES, Order, OrderItem, Payment, PreparationStatus,
 )
-from apps.reservations.models import Table
+from apps.reservations.models import Reservation, Table
 from apps.shifts.models import Shift, TableAssignment
 from apps.shifts.services import MANAGER_ROLES, get_current_shift
 from apps.staff.models import EmployeeProfile
@@ -54,7 +54,7 @@ def create_order(employee, table_id, comment=""):
     except Shift.DoesNotExist:
         raise OrderConflict("Рабочая смена не открыта.") from None
 
-    table = Table.objects.filter(pk=table_id).first()
+    table = Table.objects.select_for_update().filter(pk=table_id).first()
     if table is None:
         raise ValidationError({"table_id": "Стол не найден."})
 
@@ -67,6 +67,16 @@ def create_order(employee, table_id, comment=""):
             or not assignments.exists()
         ):
             raise OrderAccessDenied("Стол не закреплён за вами.")
+
+    now = timezone.now()
+    has_current_booking = table.reservations.filter(
+        status=Reservation.Status.CONFIRMED, starts_at__lte=now, ends_at__gt=now,
+    ).exists()
+    if has_current_booking and not table.reservations.filter(
+        status=Reservation.Status.SEATED, shift=shift,
+    ).exists():
+        raise OrderConflict("Сначала отметьте посадку гостей по бронированию.")
+
     return Order.objects.create(
         table=table, employee=employee, shift=shift, comment=comment
     )
@@ -104,10 +114,12 @@ def _active_items(order):
     return order.items.exclude(preparation_status=PreparationStatus.CANCELLED)
 
 
+def _sum_items(items):
+    return items.aggregate(total=Sum("line_total"))["total"]
+
+
 def _update_total(order):
-    order.total = order.items.aggregate(
-        total=Sum("line_total", default=Decimal("0.00"))
-    )["total"]
+    order.total = _sum_items(_active_items(order)) or Decimal("0.00")
     if order.sent_to_kitchen_at is not None:
         order.status = _kitchen_order_status(order)
     order.save(update_fields=["total", "status", "updated_at"])
@@ -169,13 +181,17 @@ def register_payment(employee, order_id, method):
         raise OrderConflict("Заказ уже оплачен.")
     if order.status in CLOSED_ORDER_STATUSES:
         raise OrderConflict("Заказ завершён или отменён.")
-    if not _active_items(order).exists():
+    amount = _sum_items(_active_items(order))
+    if amount is None:
         raise OrderConflict("Пустой заказ оплатить нельзя.")
-    if order.total <= 0:
+    if amount <= 0:
         raise OrderConflict("Сумма оплаты должна быть больше нуля.")
+    if order.total != amount:
+        order.total = amount
+        order.save(update_fields=["total", "updated_at"])
 
     return Payment.objects.create(
-        order=order, amount=order.total, method=method, registered_by=employee,
+        order=order, amount=amount, method=method, registered_by=employee,
     )
 
 
@@ -208,6 +224,10 @@ def complete_order(employee, order_id):
     ).exclude(status__in=CLOSED_ORDER_STATUSES)
     if not active_table_orders.exists():
         assignments.update(ended_at=order.completed_at)
+        Reservation.objects.filter(
+            shift_id=order.shift_id, table_id=order.table_id,
+            status=Reservation.Status.SEATED,
+        ).update(status=Reservation.Status.COMPLETED)
     return order
 
 

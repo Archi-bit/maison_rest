@@ -24,6 +24,7 @@ from apps.analytics.serializers import (
 from apps.shifts.models import Shift
 from apps.shifts.services import MANAGER_ROLES
 from apps.staff.permissions import IsEmployee
+from config.schema import JWTErrorSerializer, VALIDATION_ERROR_SCHEMA
 
 
 REPORTS = {
@@ -37,8 +38,10 @@ REPORTS = {
 }
 
 REPORT_ERRORS = {
-    400: OpenApiResponse(OpenApiTypes.OBJECT, "Неверные параметры фильтрации."),
-    401: OpenApiResponse(AnalyticsErrorSerializer, "Требуется Bearer JWT."),
+    400: OpenApiResponse(
+        VALIDATION_ERROR_SCHEMA, "Неверные параметры фильтрации."
+    ),
+    401: OpenApiResponse(JWTErrorSerializer, "Требуется Bearer JWT."),
     403: OpenApiResponse(AnalyticsErrorSerializer, "Нет доступа к аналитике."),
     404: OpenApiResponse(AnalyticsErrorSerializer, "Смена не найдена."),
 }
@@ -86,7 +89,10 @@ class SummaryView(ReportView):
 
 @extend_schema_view(get=extend_schema(
     summary="Получить статистику популярных блюд",
-    description="Суммы рассчитаны по сохранённым ценам оплаченных позиций.",
+    description=(
+        "Суммы рассчитаны по сохранённым ценам оплаченных позиций. "
+        "Категория берётся из текущей карточки блюда."
+    ),
     parameters=[DishFiltersSerializer],
     responses={200: PopularDishSerializer(many=True), **REPORT_ERRORS},
 ))

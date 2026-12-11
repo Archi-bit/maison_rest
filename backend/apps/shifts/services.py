@@ -4,7 +4,7 @@ from django.db.models import Count, Q
 from django.utils import timezone
 
 from apps.orders.models import CLOSED_ORDER_STATUSES, Order
-from apps.reservations.models import Table
+from apps.reservations.models import Reservation, Table
 from apps.shifts.models import Shift, ShiftEmployee, TableAssignment
 from apps.staff.models import EmployeeProfile
 
@@ -50,6 +50,8 @@ def close_shift(shift_id, closed_by):
         raise ShiftConflict(
             "В смене есть незавершённые заказы и обслуживание столов."
         )
+    if shift.reservations.filter(status=Reservation.Status.SEATED).exists():
+        raise ShiftConflict("В смене есть занятые столы по бронированиям.")
 
     shift.closed_at = timezone.now()
     shift.closed_by = closed_by
