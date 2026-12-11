@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from apps.orders.models import Order, OrderItem
+from apps.orders.models import Order, OrderItem, Payment
 
 
 class ReadOnlyOrderAdmin(admin.ModelAdmin):
@@ -31,12 +31,13 @@ class OrderItemInline(admin.TabularInline):
 class OrderAdmin(ReadOnlyOrderAdmin):
     list_display = (
         "number", "table", "employee", "status", "total", "created_at",
+        "completed_at",
     )
     list_filter = ("status", "created_at")
     list_select_related = ("table", "employee__user")
     search_fields = ("=id",)
     readonly_fields = (
-        "number", "created_at", "updated_at", "sent_to_kitchen_at",
+        "number", "created_at", "updated_at", "sent_to_kitchen_at", "completed_at",
     )
     ordering = ("-pk",)
     inlines = (OrderItemInline,)
@@ -58,3 +59,14 @@ class OrderItemAdmin(ReadOnlyOrderAdmin):
     )
     def station(self, item):
         return item.dish.get_kitchen_station_display()
+
+
+@admin.register(Payment)
+class PaymentAdmin(ReadOnlyOrderAdmin):
+    list_display = (
+        "order", "amount", "method", "status", "registered_by", "paid_at",
+    )
+    list_filter = ("method", "status", "paid_at")
+    list_select_related = ("order", "registered_by__user")
+    search_fields = ("=order__id", "registered_by__user__username")
+    ordering = ("-paid_at", "-pk")

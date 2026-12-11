@@ -43,6 +43,7 @@ class Order(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     sent_to_kitchen_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -110,3 +111,51 @@ class OrderItem(models.Model):
 
     def __str__(self):
         return f"{self.dish} × {self.quantity}"
+
+
+class PaymentMethod(models.TextChoices):
+    CASH = "cash", "Наличные"
+    CARD = "card", "Банковская карта"
+    QR = "qr", "QR-перевод"
+
+
+class PaymentStatus(models.TextChoices):
+    PAID = "paid", "Оплачен"
+
+
+class Payment(models.Model):
+    Method = PaymentMethod
+    Status = PaymentStatus
+
+    order = models.OneToOneField(
+        Order, on_delete=models.PROTECT, related_name="payment"
+    )
+    amount = models.DecimalField(max_digits=28, decimal_places=2)
+    method = models.CharField(max_length=4, choices=Method.choices)
+    status = models.CharField(
+        max_length=4, choices=Status.choices, default=Status.PAID
+    )
+    registered_by = models.ForeignKey(
+        "staff.EmployeeProfile", on_delete=models.PROTECT,
+        related_name="registered_payments",
+    )
+    paid_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="orders_payment_amount_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(method__in=PaymentMethod.values),
+                name="orders_payment_valid_method",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status=PaymentStatus.PAID),
+                name="orders_payment_valid_status",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Оплата заказа №{self.order_id}"

@@ -16,9 +16,9 @@ class ShiftReadOnlyAdmin(admin.ModelAdmin):
 
 @admin.register(Shift)
 class ShiftAdmin(ShiftReadOnlyAdmin):
-    list_display = ("id", "status", "opened_at", "closed_at", "opened_by")
+    list_display = ("id", "status", "opened_at", "closed_at", "opened_by", "closed_by")
     list_filter = ("status", "opened_at")
-    list_select_related = ("opened_by__user",)
+    list_select_related = ("opened_by__user", "closed_by__user")
     search_fields = (
         "=id",
         "opened_by__user__username",
@@ -43,8 +43,8 @@ class ShiftEmployeeAdmin(ShiftReadOnlyAdmin):
 
 @admin.register(TableAssignment)
 class TableAssignmentAdmin(ShiftReadOnlyAdmin):
-    list_display = ("shift", "table", "waiter", "assigned_at")
-    list_filter = ("shift__status", "assigned_at")
+    list_display = ("shift", "table", "waiter", "assigned_at", "ended_at")
+    list_filter = ("shift__status", "assigned_at", "ended_at")
     list_select_related = ("shift", "table", "waiter__user")
     search_fields = (
         "=shift__id",

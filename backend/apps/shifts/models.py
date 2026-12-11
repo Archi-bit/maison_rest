@@ -14,6 +14,10 @@ class Shift(models.Model):
         on_delete=models.PROTECT,
         related_name="opened_shifts",
     )
+    closed_by = models.ForeignKey(
+        "staff.EmployeeProfile", on_delete=models.PROTECT,
+        related_name="closed_shifts", null=True, blank=True,
+    )
     status = models.CharField(
         max_length=6, choices=Status.choices, default=Status.OPEN
     )
@@ -72,12 +76,14 @@ class TableAssignment(models.Model):
         "staff.EmployeeProfile", on_delete=models.PROTECT
     )
     assigned_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
                 fields=["shift", "table"],
-                name="shifts_unique_table_assignment",
+                condition=models.Q(ended_at__isnull=True),
+                name="shifts_unique_active_table_assignment",
             ),
         ]
 

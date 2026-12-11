@@ -10,7 +10,7 @@ from rest_framework.exceptions import (
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
-from apps.orders.models import Order, OrderItem, PreparationStatus
+from apps.orders.models import Order, OrderItem, Payment, PreparationStatus
 from apps.orders.serializers import (
     AddOrderItemSerializer,
     CreateOrderSerializer,
@@ -22,7 +22,10 @@ from apps.orders.serializers import (
     OrderErrorSerializer,
     OrderFiltersSerializer,
     OrderItemSerializer,
+    OrderPaymentStatusSerializer,
     OrderSerializer,
+    PaymentSerializer,
+    RegisterPaymentSerializer,
     ServedItemSerializer,
 )
 from apps.orders.services import (
@@ -31,11 +34,13 @@ from apps.orders.services import (
     OrderConflict,
     add_order_item,
     change_preparation_status,
+    complete_order,
     create_order,
     delete_order_item,
     kitchen_queue,
     orders_for_employee,
     ready_items_for_employee,
+    register_payment,
     send_order_to_kitchen,
     serve_order_item,
     update_order,
@@ -57,7 +62,7 @@ NOT_FOUND = OpenApiResponse(
 )
 EDIT_CONFLICT = OpenApiResponse(
     OrderErrorSerializer,
-    "Заказ подан, завершён, отменён или относится к закрытой смене.",
+    "Заказ оплачен, подан, завершён, отменён или относится к закрытой смене.",
 )
 ITEM_EDIT_CONFLICT = OpenApiResponse(
     OrderErrorSerializer,
@@ -245,6 +250,96 @@ class OrderItemDetailView(OrderAPIView):
     def delete(self, request, order_id, item_id):
         delete_order_item(request.user.employee_profile, order_id, item_id)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@extend_schema(tags=["Оплата заказов"])
+class OrderPaymentView(OrderAPIView):
+    allowed_employee_roles = MANAGER_ROLES
+
+    @extend_schema(
+        summary="Получить сведения об оплате",
+        description="Доступно владельцу и администратору.",
+        responses={
+            200: PaymentSerializer,
+            404: OpenApiResponse(
+                OrderErrorSerializer, "Заказ или оплата не найдены."
+            ),
+            **AUTH_ERRORS,
+        },
+    )
+    def get(self, request, order_id):
+        payment = Payment.objects.filter(order_id=order_id).first()
+        if payment is None:
+            raise NotFound("Заказ или оплата не найдены.")
+        return Response(PaymentSerializer(payment).data)
+
+    @extend_schema(
+        summary="Зарегистрировать полную оплату заказа",
+        description=(
+            "Владелец или администратор указывает способ полученной оплаты. "
+            "Сервер берёт сумму из итоговой стоимости заказа."
+        ),
+        request=RegisterPaymentSerializer,
+        responses={
+            201: PaymentSerializer, 400: INVALID_REQUEST, 404: NOT_FOUND,
+            409: OpenApiResponse(
+                OrderErrorSerializer,
+                "Заказ оплачен, отменён, завершён, пуст, имеет нулевой итог "
+                "или относится к закрытой смене.",
+            ),
+            **AUTH_ERRORS,
+        },
+    )
+    def post(self, request, order_id):
+        serializer = RegisterPaymentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payment = register_payment(
+            request.user.employee_profile, order_id, **serializer.validated_data
+        )
+        return Response(
+            PaymentSerializer(payment).data, status=status.HTTP_201_CREATED
+        )
+
+
+@extend_schema(tags=["Оплата заказов"])
+class OrderPaymentStatusView(OrderAPIView):
+    @extend_schema(
+        summary="Получить статус оплаты заказа",
+        description="Официант может узнать статус оплаты доступного ему заказа.",
+        responses={
+            200: OrderPaymentStatusSerializer, 404: NOT_FOUND, **AUTH_ERRORS,
+        },
+    )
+    def get(self, request, order_id):
+        order = self.get_queryset().select_related("payment").get(pk=order_id)
+        payment = getattr(order, "payment", None)
+        payload = {
+            "order_id": order.pk, "status": payment.status if payment else "unpaid",
+        }
+        return Response(OrderPaymentStatusSerializer(payload).data)
+
+
+class CompleteOrderView(OrderDetailAPIView):
+    @extend_schema(
+        summary="Завершить обслуживание заказа",
+        description=(
+            "Владелец, администратор или официант закреплённого стола "
+            "завершает заказ открытой смены после подачи и полной оплаты."
+        ),
+        request=None,
+        responses={
+            200: OrderDetailSerializer, 404: NOT_FOUND,
+            409: OpenApiResponse(
+                OrderErrorSerializer,
+                "Заказ не оплачен, позиции не поданы, заказ или смена закрыты.",
+            ),
+            **AUTH_ERRORS,
+        },
+    )
+    @transaction.atomic
+    def post(self, request, order_id):
+        order = complete_order(request.user.employee_profile, order_id)
+        return self.detail_response(order)
 
 
 class SendOrderToKitchenView(OrderDetailAPIView):

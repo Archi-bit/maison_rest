@@ -14,6 +14,8 @@ from apps.shifts.serializers import (
     AddShiftEmployeeSerializer,
     AssignTableSerializer,
     AutoAssignTableSerializer,
+    ClosedShiftSerializer,
+    CloseShiftSerializer,
     ReassignTableSerializer,
     ServiceTableSerializer,
     ShiftEmployeeSerializer,
@@ -22,9 +24,11 @@ from apps.shifts.serializers import (
     WaiterWorkloadSerializer,
 )
 from apps.shifts.services import (
+    MANAGER_ROLES,
     ShiftConflict,
     add_shift_employee,
     assign_table,
+    close_shift,
     get_current_shift,
     open_shift,
     reassign_table,
@@ -34,7 +38,6 @@ from apps.staff.models import EmployeeProfile
 from apps.staff.permissions import IsEmployee
 
 
-MANAGER_ROLES = (EmployeeProfile.Role.OWNER, EmployeeProfile.Role.ADMIN)
 AUTH_ERRORS = {
     401: OpenApiResponse(description="Требуется действующий Bearer JWT."),
     403: OpenApiResponse(description="У сотрудника нет доступа к операции."),
@@ -46,9 +49,9 @@ CURRENT_SHIFT_ERRORS = {
 
 
 def _visible_assignments(shift, employee):
-    assignments = shift.table_assignments.select_related(
-        "table", "waiter__user"
-    )
+    assignments = shift.table_assignments.filter(
+        ended_at__isnull=True
+    ).select_related("table", "waiter__user")
     if employee.role == EmployeeProfile.Role.WAITER:
         assignments = assignments.filter(waiter=employee)
     return assignments
@@ -107,6 +110,58 @@ class CurrentShiftView(ShiftAPIView):
     )
     def get(self, request):
         return Response(ShiftSerializer(get_current_shift()).data)
+
+
+class CloseCurrentShiftView(ShiftAPIView):
+    @extend_schema(
+        summary="Закрыть текущую рабочую смену",
+        description=(
+            "Доступно владельцу и администратору после завершения всех "
+            "действующих заказов. ID защищает следующую смену при повторе."
+        ),
+        request=CloseShiftSerializer,
+        responses={
+            200: ClosedShiftSerializer,
+            400: OpenApiResponse(description="Укажите ID текущей смены."),
+            404: OpenApiResponse(description="Рабочая смена не найдена."),
+            409: OpenApiResponse(
+                description="Смена уже закрыта или есть действующие заказы."
+            ),
+            **AUTH_ERRORS,
+        },
+    )
+    def post(self, request):
+        serializer = CloseShiftSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            shift = close_shift(
+                closed_by=request.user.employee_profile,
+                **serializer.validated_data,
+            )
+        except Shift.DoesNotExist:
+            raise NotFound("Рабочая смена не найдена.") from None
+        return Response(ClosedShiftSerializer(shift).data)
+
+
+class ClosedShiftView(ShiftAPIView):
+    allowed_employee_roles = MANAGER_ROLES
+
+    @extend_schema(
+        summary="Получить данные закрытой смены",
+        description="Доступно владельцу и администратору.",
+        responses={
+            200: ClosedShiftSerializer,
+            404: OpenApiResponse(description="Закрытая смена не найдена."),
+            **AUTH_ERRORS,
+        },
+    )
+    def get(self, request, shift_id):
+        shift = Shift.objects.filter(
+            pk=shift_id, status=Shift.Status.CLOSED
+        ).first()
+        if shift is None:
+            raise NotFound("Закрытая смена не найдена.")
+        return Response(ClosedShiftSerializer(shift).data)
 
 
 class ShiftEmployeesView(ShiftAPIView):

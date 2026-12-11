@@ -17,6 +17,20 @@ class ShiftSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class ClosedShiftSerializer(ShiftSerializer):
+    closed_by_id = serializers.IntegerField(read_only=True, allow_null=True)
+
+    class Meta(ShiftSerializer.Meta):
+        fields = (*ShiftSerializer.Meta.fields, "closed_by_id")
+        read_only_fields = fields
+
+
+class CloseShiftSerializer(serializers.Serializer):
+    shift_id = serializers.IntegerField(
+        min_value=1, help_text="ID текущей смены, которую нужно закрыть."
+    )
+
+
 class ShiftEmployeeSerializer(serializers.ModelSerializer):
     shift_id = serializers.IntegerField(read_only=True)
     employee = EmployeeProfileSerializer(read_only=True)

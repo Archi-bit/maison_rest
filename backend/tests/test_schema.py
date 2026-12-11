@@ -13,6 +13,13 @@ class SchemaTest(SimpleTestCase):
             {path: set(operations) for path, operations in paths.items()},
             {
                 "/api/v1/health/": {"get"},
+                "/api/v1/analytics/summary/": {"get"},
+                "/api/v1/analytics/dishes/": {"get"},
+                "/api/v1/analytics/payment-methods/": {"get"},
+                "/api/v1/analytics/shifts/": {"get"},
+                "/api/v1/analytics/waiters/": {"get"},
+                "/api/v1/analytics/compare/": {"get"},
+                "/api/v1/analytics/export/{report}/": {"get"},
                 "/api/v1/cart/": {"get", "post"},
                 "/api/v1/cart/items/": {"post"},
                 "/api/v1/cart/items/{item_id}/": {"patch", "delete"},
@@ -23,6 +30,8 @@ class SchemaTest(SimpleTestCase):
                 "/api/v1/staff/password-reset/confirm/": {"post"},
                 "/api/v1/shifts/": {"post"},
                 "/api/v1/shifts/current/": {"get"},
+                "/api/v1/shifts/current/close/": {"post"},
+                "/api/v1/shifts/{shift_id}/": {"get"},
                 "/api/v1/shifts/current/employees/": {"get", "post"},
                 "/api/v1/shifts/current/table-assignments/": {"get", "post"},
                 "/api/v1/shifts/current/my-tables/": {"get"},
@@ -32,6 +41,9 @@ class SchemaTest(SimpleTestCase):
                 "/api/v1/orders/": {"get", "post"},
                 "/api/v1/orders/ready-items/": {"get"},
                 "/api/v1/orders/{order_id}/": {"get", "patch"},
+                "/api/v1/orders/{order_id}/payment/": {"get", "post"},
+                "/api/v1/orders/{order_id}/payment-status/": {"get"},
+                "/api/v1/orders/{order_id}/complete/": {"post"},
                 "/api/v1/orders/{order_id}/items/": {"post"},
                 "/api/v1/orders/{order_id}/items/{item_id}/": {"patch", "delete"},
                 "/api/v1/orders/{order_id}/items/{item_id}/serve/": {"post"},
@@ -267,6 +279,42 @@ class SchemaTest(SimpleTestCase):
             },
         )
 
+    def test_schema_describes_payment_completion_and_close_shift(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        schema = response.json()
+        components = schema["components"]["schemas"]
+        cases = (
+            (
+                "orders/{order_id}/payment/", "post",
+                {"201", "400", "404", "409"}, "method",
+            ),
+            ("orders/{order_id}/payment/", "get", {"200", "404"}, None),
+            ("orders/{order_id}/payment-status/", "get", {"200", "404"}, None),
+            ("orders/{order_id}/complete/", "post", {"200", "404", "409"}, None),
+            (
+                "shifts/current/close/", "post", {"200", "400", "404", "409"},
+                "shift_id",
+            ),
+            ("shifts/{shift_id}/", "get", {"200", "404"}, None),
+        )
+        for suffix, method, responses, request_field in cases:
+            with self.subTest(suffix=suffix, method=method):
+                operation = schema["paths"][f"/api/v1/{suffix}"][method]
+                self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                self.assertEqual(
+                    set(operation["responses"]), responses | {"401", "403"}
+                )
+                if request_field is None:
+                    self.assertNotIn("requestBody", operation)
+                else:
+                    payload = operation["requestBody"]["content"]["application/json"]
+                    ref = payload["schema"]["$ref"]
+                    request_schema = components[ref.rsplit("/", 1)[-1]]
+                    self.assertEqual(set(request_schema["properties"]), {request_field})
+                    self.assertEqual(request_schema["required"], [request_field])
+
     def test_swagger_uses_server_schema_and_local_assets(self):
         response = self.client.get("/api/swagger/")
         self.assertContains(response, "/api/schema/")
@@ -275,6 +323,52 @@ class SchemaTest(SimpleTestCase):
                 path = f"drf_spectacular_sidecar/swagger-ui-dist/{asset}"
                 self.assertContains(response, f"/static/{path}")
                 self.assertIsNotNone(finders.find(path))
+
+    def test_schema_describes_analytics_filters_jwt_and_csv(self):
+        response = self.client.get(
+            "/api/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json"
+        )
+        paths = response.json()["paths"]
+        filters = {"period", "date_from", "date_to", "shift_id"}
+        reports = (
+            "summary", "dishes", "payment-methods", "shifts", "waiters", "compare",
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                operation = paths[f"/api/v1/analytics/{report}/"]["get"]
+                self.assertEqual(operation["security"], [{"jwtAuth": []}])
+                self.assertEqual(operation["tags"], ["Аналитика"])
+                self.assertEqual(
+                    set(operation["responses"]), {"200", "400", "401", "403", "404"}
+                )
+                expected = filters
+                if report == "dishes":
+                    expected = filters | {"limit", "sort"}
+                self.assertEqual(
+                    {param["name"] for param in operation["parameters"]}, expected
+                )
+                self.assertIn(
+                    "application/json", operation["responses"]["200"]["content"]
+                )
+
+        export = paths["/api/v1/analytics/export/{report}/"]["get"]
+        self.assertEqual(export["security"], [{"jwtAuth": []}])
+        path_param = next(
+            param for param in export["parameters"] if param["in"] == "path"
+        )
+        self.assertEqual(
+            set(path_param["schema"]["enum"]),
+            {"summary", "dishes", "payment-methods", "shifts", "waiters"},
+        )
+        csv_response = export["responses"]["200"]
+        self.assertIn("Content-Disposition", csv_response["headers"])
+        self.assertEqual(
+            csv_response["content"]["text/csv"]["schema"],
+            {"type": "string", "format": "binary"},
+        )
+        for status in ("400", "401", "403", "404"):
+            content = export["responses"][status]["content"]
+            self.assertEqual(set(content), {"application/json"})
 
     def test_schema_describes_table_service_permissions_and_payloads(self):
         response = self.client.get(

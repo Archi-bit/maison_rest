@@ -1,4 +1,4 @@
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
@@ -7,6 +7,9 @@ from apps.orders.models import CLOSED_ORDER_STATUSES, Order
 from apps.reservations.models import Table
 from apps.shifts.models import Shift, ShiftEmployee, TableAssignment
 from apps.staff.models import EmployeeProfile
+
+
+MANAGER_ROLES = (EmployeeProfile.Role.OWNER, EmployeeProfile.Role.ADMIN)
 
 
 class ShiftConflict(Exception):
@@ -29,8 +32,36 @@ def get_current_shift(*, lock=False):
     return shifts.get(status=Shift.Status.OPEN)
 
 
+@transaction.atomic
+def close_shift(shift_id, closed_by):
+    if closed_by.role not in MANAGER_ROLES:
+        raise PermissionDenied("Закрывать смену могут владелец и администратор.")
+
+    shift = Shift.objects.select_for_update().get(pk=shift_id)
+    if shift.status != Shift.Status.OPEN:
+        raise ShiftConflict("Рабочая смена уже закрыта.")
+
+    active_orders = Order.objects.filter(shift=shift).exclude(
+        status__in=CLOSED_ORDER_STATUSES
+    )
+    if active_orders.filter(payment__isnull=True).exists():
+        raise ShiftConflict("В смене есть неоплаченные действующие заказы.")
+    if active_orders.exists():
+        raise ShiftConflict(
+            "В смене есть незавершённые заказы и обслуживание столов."
+        )
+
+    shift.closed_at = timezone.now()
+    shift.closed_by = closed_by
+    shift.status = Shift.Status.CLOSED
+    shift.save(update_fields=["status", "closed_by", "closed_at"])
+    shift.table_assignments.filter(ended_at__isnull=True).update(
+        ended_at=shift.closed_at
+    )
+    return shift
+
+
 def _get_active_employee(employee_id, roles):
-    # Блокируем профиль и учётную запись на время проверки и записи.
     return (
         EmployeeProfile.objects.select_related("user")
         .select_for_update()
@@ -74,7 +105,11 @@ def waiter_workload(shift):
         )
         .select_related("user")
         .annotate(active_table_count=Count(
-            "tableassignment", filter=Q(tableassignment__shift=shift)
+            "tableassignment",
+            filter=Q(
+                tableassignment__shift=shift,
+                tableassignment__ended_at__isnull=True,
+            ),
         ))
         .order_by("active_table_count", "pk")
     )
@@ -95,7 +130,7 @@ def assign_table(table_id, waiter_id=None):
     table = Table.objects.select_for_update().filter(pk=table_id).first()
     if table is None:
         raise ValidationError({"table_id": "Стол не найден."})
-    if shift.table_assignments.filter(table=table).exists():
+    if shift.table_assignments.filter(table=table, ended_at__isnull=True).exists():
         raise ShiftConflict("У стола уже есть ответственный официант.")
 
     if waiter_id is None:
@@ -109,7 +144,7 @@ def assign_table(table_id, waiter_id=None):
 def reassign_table(table_id, waiter_id):
     shift = get_current_shift(lock=True)
     assignment = shift.table_assignments.select_related("table").get(
-        table_id=table_id
+        table_id=table_id, ended_at__isnull=True,
     )
     waiter = _get_shift_waiter(shift, waiter_id)
     if assignment.waiter_id == waiter.pk:

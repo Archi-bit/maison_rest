@@ -2,20 +2,19 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Sum
+from django.db.models import Exists, F, OuterRef, Q, Sum
 from django.utils import timezone
 
 from apps.catalog.models import Dish
 from apps.orders.models import (
-    CLOSED_ORDER_STATUSES, Order, OrderItem, PreparationStatus,
+    CLOSED_ORDER_STATUSES, Order, OrderItem, Payment, PreparationStatus,
 )
 from apps.reservations.models import Table
 from apps.shifts.models import Shift, TableAssignment
-from apps.shifts.services import get_current_shift
+from apps.shifts.services import MANAGER_ROLES, get_current_shift
 from apps.staff.models import EmployeeProfile
 
 
-MANAGER_ROLES = (EmployeeProfile.Role.OWNER, EmployeeProfile.Role.ADMIN)
 KITCHEN_ORDER_STATUSES = (
     Order.Status.ACCEPTED, Order.Status.PREPARING, Order.Status.READY,
 )
@@ -34,12 +33,17 @@ def orders_for_employee(employee):
     if employee.role in MANAGER_ROLES:
         return orders
     if employee.role == EmployeeProfile.Role.WAITER:
+        # Назначения, закрытые вместе со сменой, сохраняют доступ к старым заказам.
         assignments = TableAssignment.objects.filter(
+            Q(ended_at__isnull=True) | Q(ended_at=F("shift__closed_at")),
             shift_id=OuterRef("shift_id"),
             table_id=OuterRef("table_id"),
             waiter=employee,
         )
-        return orders.filter(Exists(assignments))
+        return orders.filter(
+            Q(Exists(assignments), completed_at__isnull=True)
+            | Q(employee=employee, status__in=CLOSED_ORDER_STATUSES)
+        )
     return orders.none()
 
 
@@ -56,7 +60,7 @@ def create_order(employee, table_id, comment=""):
 
     if employee.role not in MANAGER_ROLES:
         assignments = shift.table_assignments.filter(
-            table=table, waiter=employee
+            table=table, waiter=employee, ended_at__isnull=True
         )
         if (
             employee.role != EmployeeProfile.Role.WAITER
@@ -82,11 +86,22 @@ def _get_open_order(orders, order_id):
     return order
 
 
-def _get_editable_order(employee, order_id):
+def _get_service_order(employee, order_id):
     order = _get_open_order(orders_for_employee(employee), order_id)
     if order.status in (Order.Status.SERVED, *CLOSED_ORDER_STATUSES):
         raise OrderConflict("Заказ уже подан, завершён или отменён.")
     return order
+
+
+def _get_editable_order(employee, order_id):
+    order = _get_service_order(employee, order_id)
+    if hasattr(order, "payment"):
+        raise OrderConflict("Оплаченный заказ закрыт для редактирования.")
+    return order
+
+
+def _active_items(order):
+    return order.items.exclude(preparation_status=PreparationStatus.CANCELLED)
 
 
 def _update_total(order):
@@ -144,6 +159,58 @@ def delete_order_item(employee, order_id, item_id):
     _update_total(order)
 
 
+@transaction.atomic
+def register_payment(employee, order_id, method):
+    if employee.role not in MANAGER_ROLES:
+        raise OrderAccessDenied("Оплату регистрируют владелец и администратор.")
+
+    order = _get_open_order(Order.objects.all(), order_id)
+    if hasattr(order, "payment"):
+        raise OrderConflict("Заказ уже оплачен.")
+    if order.status in CLOSED_ORDER_STATUSES:
+        raise OrderConflict("Заказ завершён или отменён.")
+    if not _active_items(order).exists():
+        raise OrderConflict("Пустой заказ оплатить нельзя.")
+    if order.total <= 0:
+        raise OrderConflict("Сумма оплаты должна быть больше нуля.")
+
+    return Payment.objects.create(
+        order=order, amount=order.total, method=method, registered_by=employee,
+    )
+
+
+@transaction.atomic
+def complete_order(employee, order_id):
+    order = _get_open_order(orders_for_employee(employee), order_id)
+    if order.status in CLOSED_ORDER_STATUSES:
+        raise OrderConflict("Заказ уже завершён или отменён.")
+    if not hasattr(order, "payment") or order.payment.amount != order.total:
+        raise OrderConflict("Заказ должен быть полностью оплачен.")
+
+    items = _active_items(order)
+    if not items.exists() or items.exclude(
+        preparation_status=PreparationStatus.SERVED
+    ).exists():
+        raise OrderConflict("Перед завершением подайте все активные позиции.")
+
+    assignments = TableAssignment.objects.filter(
+        shift_id=order.shift_id, table_id=order.table_id, ended_at__isnull=True
+    )
+    waiter_id = assignments.values_list("waiter_id", flat=True).first()
+    if waiter_id is not None:
+        order.employee_id = waiter_id
+    order.status = Order.Status.COMPLETED
+    order.completed_at = timezone.now()
+    order.save(update_fields=["employee", "status", "completed_at", "updated_at"])
+
+    active_table_orders = Order.objects.filter(
+        shift_id=order.shift_id, table_id=order.table_id
+    ).exclude(status__in=CLOSED_ORDER_STATUSES)
+    if not active_table_orders.exists():
+        assignments.update(ended_at=order.completed_at)
+    return order
+
+
 def _check_pending_item(item):
     if item.preparation_status != PreparationStatus.PENDING:
         raise OrderConflict("Изменять можно только ожидающие позиции.")
@@ -151,8 +218,8 @@ def _check_pending_item(item):
 
 def _kitchen_order_status(order):
     statuses = set(
-        order.items.exclude(preparation_status=PreparationStatus.CANCELLED)
-        .order_by().values_list("preparation_status", flat=True).distinct()
+        _active_items(order).order_by()
+        .values_list("preparation_status", flat=True).distinct()
     )
     if statuses == {PreparationStatus.SERVED}:
         return Order.Status.SERVED
@@ -166,7 +233,7 @@ def _kitchen_order_status(order):
 
 @transaction.atomic
 def send_order_to_kitchen(employee, order_id):
-    order = _get_editable_order(employee, order_id)
+    order = _get_service_order(employee, order_id)
     now = timezone.now()
     queued = order.items.filter(
         queued_at__isnull=True, preparation_status=PreparationStatus.PENDING
@@ -241,7 +308,7 @@ def change_preparation_status(item_id, new_status):
 def serve_order_item(employee, order_id, item_id):
     if employee.role != EmployeeProfile.Role.WAITER:
         raise OrderAccessDenied("Отмечать подачу может только официант.")
-    order = _get_editable_order(employee, order_id)
+    order = _get_service_order(employee, order_id)
     item = order.items.select_related("dish", "order__table").get(pk=item_id)
     if item.preparation_status != PreparationStatus.READY:
         raise OrderConflict("Подать можно только готовую позицию.")

@@ -1,6 +1,7 @@
 from django.urls import path
 
 from apps.orders.views import (
+    CompleteOrderView,
     KitchenItemView,
     KitchenQueueView,
     KitchenReadyView,
@@ -9,6 +10,8 @@ from apps.orders.views import (
     OrderItemDetailView,
     OrderItemsView,
     OrderListView,
+    OrderPaymentStatusView,
+    OrderPaymentView,
     ReadyItemsView,
     SendOrderToKitchenView,
     ServeOrderItemView,
@@ -21,6 +24,13 @@ urlpatterns = [
     path("", OrderListView.as_view(), name="list"),
     path("ready-items/", ReadyItemsView.as_view(), name="ready-items"),
     path("<int:order_id>/", OrderDetailView.as_view(), name="detail"),
+    path("<int:order_id>/payment/", OrderPaymentView.as_view(), name="payment"),
+    path(
+        "<int:order_id>/payment-status/",
+        OrderPaymentStatusView.as_view(),
+        name="payment-status",
+    ),
+    path("<int:order_id>/complete/", CompleteOrderView.as_view(), name="complete"),
     path(
         "<int:order_id>/send-to-kitchen/",
         SendOrderToKitchenView.as_view(),

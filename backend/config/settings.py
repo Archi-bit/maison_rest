@@ -45,6 +45,7 @@ INSTALLED_APPS = [
     "apps.reservations.apps.ReservationsConfig",
     "apps.shifts.apps.ShiftsConfig",
     "apps.orders.apps.OrdersConfig",
+    "apps.analytics.apps.AnalyticsConfig",
 ]
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",

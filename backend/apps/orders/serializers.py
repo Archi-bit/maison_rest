@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from rest_framework import serializers
 
 from apps.catalog.models import KitchenStation
-from apps.orders.models import Order, OrderItem, PreparationStatus
+from apps.orders.models import Order, OrderItem, Payment, PreparationStatus
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -32,7 +32,7 @@ class OrderSerializer(serializers.ModelSerializer):
         model = Order
         fields = (
             "id", "number", "table_id", "employee_id", "shift_id", "status",
-            "total", "comment", "created_at", "updated_at",
+            "total", "comment", "created_at", "updated_at", "completed_at",
         )
         read_only_fields = fields
 
@@ -102,6 +102,31 @@ class AddOrderItemSerializer(EditOrderItemSerializer):
 
 class OrderErrorSerializer(serializers.Serializer):
     detail = serializers.CharField()
+
+
+class RegisterPaymentSerializer(OrderWriteSerializer):
+    method = serializers.ChoiceField(choices=Payment.Method.choices)
+
+
+class PaymentSerializer(serializers.ModelSerializer):
+    order_id = serializers.IntegerField(read_only=True)
+    registered_by_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Payment
+        fields = (
+            "id", "order_id", "amount", "method", "status",
+            "registered_by_id", "paid_at",
+        )
+        read_only_fields = fields
+
+
+class OrderPaymentStatusSerializer(serializers.Serializer):
+    order_id = serializers.IntegerField(read_only=True)
+    status = serializers.ChoiceField(
+        choices=[("unpaid", "Не оплачен"), *Payment.Status.choices],
+        read_only=True,
+    )
 
 
 class KitchenItemSerializer(serializers.ModelSerializer):
