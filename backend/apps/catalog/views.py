@@ -1,3 +1,4 @@
+from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework.decorators import (
     api_view,
@@ -14,6 +15,7 @@ from apps.catalog.serializers import (
     DishFiltersSerializer,
     DishSerializer,
 )
+from config.schema import DetailErrorSerializer
 
 
 @extend_schema(
@@ -55,3 +57,19 @@ def dish_list(request):
     if category_id is not None:
         dishes = dishes.filter(category_id=category_id)
     return Response(DishSerializer(dishes, many=True).data)
+
+
+@extend_schema(
+    tags=["Каталог"],
+    summary="Получить доступное блюдо",
+    responses={
+        200: DishSerializer,
+        404: OpenApiResponse(DetailErrorSerializer, "Блюдо не найдено или недоступно."),
+    },
+)
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def dish_detail(request, dish_id):
+    dish = get_object_or_404(Dish, pk=dish_id, is_available=True)
+    return Response(DishSerializer(dish).data)

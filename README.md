@@ -54,7 +54,8 @@ PostgreSQL, а Backend получает окружение из этого же 
 Nginx. Значение `HTTP_BIND` по умолчанию — `127.0.0.1:80`.
 
 Backend ждёт готовности PostgreSQL, применяет миграции, выполняет `collectstatic`
-и запускает Gunicorn. Nginx проксирует запросы к Gunicorn, раздаёт `/static/` из
+и запускает Gunicorn. Nginx запускается после проверки порта Gunicorn, затем
+проксирует запросы и раздаёт `/static/` из
 тома `static_files` и `/media/` из тома `media_files`. Локальный адрес —
 `http://127.0.0.1`. Тома доступны Nginx только для чтения.
 
@@ -163,11 +164,26 @@ Compose используется имя `maison-test`. Включите `sudo sy
 
 ## Проверки и команды Django
 
-Для проверок в запущенном Compose:
+Чтобы запускать тесты из терминала через локальный Python, можно поднять только
+PostgreSQL в Docker. Укажите `DB_HOST=127.0.0.1` и свободный порт в `DB_PORT`
+в файле `backend/.env`, например `55432`. Из корня проекта выполните:
+
+```bash
+docker compose -p maison-local-test --env-file backend/.env \
+  -f docker-compose.yml -f docker-compose.local-db.yml up -d --wait db &&
+(cd backend && ../.venv/bin/python manage.py test --verbosity 2)
+```
+
+Проект Compose `maison-local-test` использует свой том PostgreSQL. Порт БД
+доступен через `127.0.0.1`. Django создаёт базу `test_<DB_NAME>` на время прогона.
+
+Для проверок в локальном Compose:
 
 ```bash
 docker compose --env-file backend/.env exec backend python manage.py check
 docker compose --env-file backend/.env exec backend python manage.py test --verbosity 2
+docker compose --env-file backend/.env exec backend python manage.py makemigrations --check --dry-run
+docker compose --env-file backend/.env exec backend python manage.py spectacular --validate --fail-on-warn --file /tmp/maison-openapi.yaml
 docker compose --env-file backend/.env exec backend python manage.py migrate
 docker compose --env-file backend/.env exec backend python manage.py collectstatic --noinput
 docker compose --env-file backend/.env exec backend python manage.py createsuperuser
@@ -180,6 +196,8 @@ curl -f -H 'Accept: application/json' http://127.0.0.1/api/v1/health/
 Оба проверочных URL возвращают `{"status": "ok", "project": "MAISON Restaurant"}`.
 Они проверяют HTTP-маршрутизацию, а не состояние базы; подключение проверяет
 отдельная команда `connection.ensure_connection()` выше.
+GitHub Actions выполняет проверки Django, миграции, тесты и валидацию OpenAPI
+с отдельным PostgreSQL 16 при push и pull request.
 
 Админка доступна на `/admin/`, вход для интерфейса DRF — на `/api-auth/login/`.
 Для API по умолчанию включены `JWTAuthentication` и `IsAuthenticated`.
@@ -204,6 +222,7 @@ Swagger UI доступен по `/api/swagger/`, схема OpenAPI — по `/
 | --- | --- | --- |
 | `GET /api/v1/catalog/categories/` | Без параметров | Массив `{id, name}` |
 | `GET /api/v1/catalog/dishes/` | Необязательные `search`, `category_id` | Массив `{id, name, price, category_id, kitchen_station}` |
+| `GET /api/v1/catalog/dishes/{dish_id}/` | ID блюда | Объект блюда с теми же полями |
 
 `search` ищет по части названия без учёта регистра. `category_id` — положительное
 целое. Фильтры можно совмещать. Списки возвращаются целиком. API показывает блюда
@@ -213,8 +232,9 @@ Swagger UI доступен по `/api/swagger/`, схема OpenAPI — по `/
 [{"id": 7, "name": "Томатный суп", "price": "125.50", "category_id": 1, "kitchen_station": "hot"}]
 ```
 
-У блюда без категории `category_id` равен `null`. Блюда и категории редактируются
-в Django Admin.
+У блюда без категории `category_id` равен `null`. Запрос отдельного блюда
+возвращает `404`, если блюда нет или оно недоступно. Блюда и категории
+редактируются в Django Admin.
 
 ## Бронирования
 

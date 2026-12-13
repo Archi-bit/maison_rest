@@ -26,6 +26,7 @@ class SchemaTest(SimpleTestCase):
                 "/api/v1/health/": {"get"},
                 "/api/v1/catalog/categories/": {"get"},
                 "/api/v1/catalog/dishes/": {"get"},
+                "/api/v1/catalog/dishes/{dish_id}/": {"get"},
                 "/api/v1/reservations/": {"get", "post"},
                 "/api/v1/reservations/tables/": {"get"},
                 "/api/v1/reservations/{reservation_id}/confirm/": {"post"},

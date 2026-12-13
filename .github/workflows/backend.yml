@@ -1,0 +1,51 @@
+name: Backend checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: maison_ci
+          POSTGRES_USER: maison_ci
+          POSTGRES_PASSWORD: maison-ci-local-only
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U maison_ci -d maison_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DEBUG: "False"
+      SECRET_KEY: maison-ci-only-key-for-ephemeral-tests
+      DB_NAME: maison_ci
+      DB_USER: maison_ci
+      DB_PASSWORD: maison-ci-local-only
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py migrate --noinput
+      - run: python manage.py test --verbosity 2
+      - run: python manage.py spectacular --validate --fail-on-warn --file /tmp/maison-openapi.yaml

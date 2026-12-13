@@ -141,6 +141,7 @@ class StaffPasswordResetTest(APITestCase):
                 self.assertEqual(set(response.json()), {"email"})
         self.assertEqual(mail.outbox, [])
 
+    @override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 0})
     def test_request_limits_client_ip_and_suppresses_repeated_mail(self):
         for attempt in range(5):
             response = self.request_reset(
