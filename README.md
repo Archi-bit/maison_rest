@@ -162,6 +162,109 @@ Compose используется имя `maison-test`. Включите `sudo sy
 
 [duckdns-api]: https://www.duckdns.org/spec.jsp
 
+## Резервные копии PostgreSQL
+
+Выполняйте команды из корня проекта с запущенным сервисом `db`. Для
+стандартного локального проекта Compose используйте имя `maison`. Если
+запускали свой проект с `-p`, укажите это имя в `COMPOSE_PROJECT_NAME`.
+
+```bash
+export COMPOSE_PROJECT_NAME=maison
+./deploy/backup-db.sh
+find backups -maxdepth 1 -type f -name 'maison-db-*.dump' -printf '%f %s байт\n' | sort
+```
+
+Скрипт копирует схему и данные всей базы сервиса `db` в архив PostgreSQL
+custom. Имя содержит дату и время UTC. Каталог `backups/` имеет права
+`0700`, архивы — `0600`. Каталог исключён из Git. Скрипт публикует файл
+после успешного `pg_dump` и полного чтения архива командой `pg_restore`.
+После публикации он удаляет только обычные файлы со своим шаблоном имени,
+достигшие возраста семи суток. При ошибке создания или проверки архива
+ротация пропускается.
+
+Введите путь из вывода скрипта и проверьте архив:
+
+```bash
+read -r -p 'Путь к архиву: ' archive
+docker compose --env-file backend/.env exec -T db \
+  pg_restore --format=custom --list < "$archive"
+docker compose --env-file backend/.env exec -T db \
+  pg_restore --format=custom --file=/dev/null < "$archive"
+./deploy/restore-db.sh "$archive"
+```
+
+`--list` показывает оглавление. `--file=/dev/null` также читает содержимое
+архива. Для восстановления используйте архивы из доверенного источника.
+Скрипт каждый раз создаёт новую базу `maison_restore_…` в том же PostgreSQL
+и печатает её имя. Восстановление выполняется одной транзакцией. Если оно
+прервётся после создания базы, тестовая база останется для диагностики.
+При проверке Django укажите имя тестовой базы только для одной команды:
+
+```bash
+read -r -p 'Имя восстановленной базы: ' test_db
+docker compose --env-file backend/.env exec -T -e DB_NAME="$test_db" backend \
+  python manage.py shell -c 'from apps.catalog.models import Dish; print(Dish.objects.count())'
+```
+
+Архивы в `backups/` и том PostgreSQL находятся на одном хосте. Потеря хоста
+или диска может уничтожить обе копии. Дамп одной базы охватывает объекты и
+данные приложений, а файлы из `media_files`, настройки и общие роли кластера
+хранятся отдельно.
+
+### Ежедневное копирование на учебном EC2
+
+После восстановления SSH и проверки работающего развёртывания передайте
+скрипты из локального корня проекта:
+
+```bash
+ssh maison-test 'mkdir -p /home/ubuntu/maison-test/deploy'
+scp deploy/backup-db.sh deploy/restore-db.sh maison-test:/home/ubuntu/maison-test/deploy/
+ssh maison-test
+```
+
+На сервере под учётной записью `ubuntu`:
+
+```bash
+cd /home/ubuntu/maison-test
+chmod 755 deploy/backup-db.sh deploy/restore-db.sh
+stat -c '%a %n' deploy/backup-db.sh deploy/restore-db.sh
+if ! git check-ignore -q backups/example.dump; then
+  printf '\n/backups/\n' >> .git/info/exclude
+fi
+export COMPOSE_PROJECT_NAME=maison-test
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.https.yml ps
+git check-ignore -q backups/example.dump && ./deploy/backup-db.sh
+stat -c '%a %n' backups
+archive=$(find backups -maxdepth 1 -type f -name 'maison-db-*.dump' | sort | tail -n 1)
+docker compose --env-file backend/.env exec -T db pg_restore --list < "$archive"
+./deploy/restore-db.sh "$archive"
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.https.yml \
+  exec -T backend python manage.py check
+docker compose --env-file backend/.env -f docker-compose.yml -f docker-compose.https.yml \
+  exec -T nginx nginx -t
+```
+
+Выполните `crontab -e` под той же учётной записью с доступом к Docker.
+Добавьте или замените существующую строку для `backup-db.sh`, чтобы
+задание выполнялось раз в сутки в 03:00 по часовому поясу сервера:
+
+```cron
+0 3 * * * umask 077 && PATH=/usr/bin:/bin COMPOSE_PROJECT_NAME=maison-test /home/ubuntu/maison-test/deploy/backup-db.sh >> /home/ubuntu/maison-test/backups/backup.log 2>&1
+```
+
+```bash
+systemctl is-active cron
+crontab -l | awk '/^[[:space:]]*#/ {next} /\/home\/ubuntu\/maison-test\/deploy\/backup-db\.sh/ {print; count++} END {exit count != 1}'
+tail -n 50 /home/ubuntu/maison-test/backups/backup.log
+for route in api/v1/health/ api/swagger/ api/v1/catalog/categories/ api/v1/catalog/dishes/ api/v1/reservations/tables/; do
+  curl -fsS -o /dev/null -w "%{http_code} $route\n" "https://maison-rest.duckdns.org/$route"
+done
+```
+
+Лог появится при первом запуске задания. Он содержит время начала,
+результат и список удалённых архивов. Для локального cron используйте ту же
+строку с абсолютным путём к локальной копии проекта и именем её проекта Compose.
+
 ## Проверки и команды Django
 
 Чтобы запускать тесты из терминала через локальный Python, можно поднять только
@@ -702,4 +805,5 @@ Django автоматически читает `backend/.env`. `DEBUG=True` в �
 - `backend/apps/analytics/` — сводки и экспорт CSV.
 - `backend/tests/` — проверки маршрутов, интеграции API, CORS и OpenAPI.
 - `backend/Dockerfile`, `docker-compose.yml`, `nginx/` — запуск Django, PostgreSQL и Nginx по HTTP.
+- `deploy/backup-db.sh`, `deploy/restore-db.sh` — копирование и тестовое восстановление PostgreSQL.
 - `docs/architecture.md` — архитектура и распределение задач.
